@@ -1,11 +1,14 @@
 .app {
   min-height: 100vh;
-  background-color: var(--color-background-alt);
+  background:
+    radial-gradient(circle at top left, rgba(66, 133, 244, 0.12), transparent 35%),
+    radial-gradient(circle at top right, rgba(0, 188, 212, 0.12), transparent 28%),
+    var(--color-background-alt);
 }
 
 .main-content {
   margin-top: 64px; /* Height of fixed navigation */
-  padding: 2rem 1rem;
+  padding: 2rem 1rem 3rem;
   max-width: 1200px;
   margin-left: auto;
   margin-right: auto;
@@ -39,6 +42,173 @@
 .page-header p {
   font-size: 1.125rem;
   color: var(--color-text-light);
+}
+
+.dashboard-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.hero-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(320px, 0.9fr);
+  gap: 1.5rem;
+  align-items: stretch;
+}
+
+.hero-copy,
+.hero-summary,
+.dashboard-card {
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(218, 220, 224, 0.9);
+  border-radius: 20px;
+  box-shadow: 0 12px 30px rgba(32, 33, 36, 0.08);
+}
+
+.hero-copy {
+  padding: 2rem;
+}
+
+.eyebrow,
+.card-kicker,
+.summary-label {
+  display: inline-block;
+  margin-bottom: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.hero-copy h1 {
+  font-size: clamp(2rem, 4vw, 3.25rem);
+  line-height: 1.05;
+  max-width: 14ch;
+  margin-bottom: 1rem;
+}
+
+.hero-text {
+  font-size: 1.05rem;
+  max-width: 60ch;
+  color: var(--color-text-light);
+}
+
+.hero-actions {
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-top: 1.5rem;
+}
+
+.cta-button,
+.text-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0.85rem 1.2rem;
+  border-radius: 14px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.cta-button.primary {
+  background: var(--color-primary);
+  color: white;
+}
+
+.cta-button.secondary {
+  background: white;
+  border: 1px solid var(--color-border);
+  color: var(--color-text);
+}
+
+.hero-summary {
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.summary-card {
+  padding: 1.25rem;
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(66, 133, 244, 0.12), rgba(0, 188, 212, 0.08));
+}
+
+.summary-card strong {
+  display: block;
+  font-size: 1.1rem;
+  margin-bottom: 0.5rem;
+}
+
+.summary-card p,
+.dashboard-card p,
+.summary-stat small {
+  color: var(--color-text-light);
+}
+
+.summary-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.summary-stat {
+  padding: 1rem;
+  border-radius: 16px;
+  background: var(--color-background-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.stat-value {
+  font-size: 1.5rem;
+  font-weight: 800;
+  color: var(--color-text);
+}
+
+.stat-label {
+  font-weight: 700;
+}
+
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.dashboard-card {
+  padding: 1.5rem;
+}
+
+.dashboard-card h2 {
+  font-size: 1.25rem;
+  margin-bottom: 0.75rem;
+}
+
+.step-list,
+.check-list {
+  padding-left: 1.25rem;
+  color: var(--color-text-light);
+}
+
+.step-list li,
+.check-list li {
+  margin-top: 0.75rem;
+}
+
+.accent-card {
+  background: linear-gradient(180deg, rgba(66, 133, 244, 0.08), rgba(255, 255, 255, 0.96));
+}
+
+.text-link {
+  margin-top: 1rem;
+  padding-inline: 0;
+  color: var(--color-primary-dark);
 }
 
 .features-grid {
@@ -127,6 +297,18 @@
     padding: 1rem;
   }
   
+  .hero-panel,
+  .dashboard-grid,
+  .summary-stats {
+    grid-template-columns: 1fr;
+  }
+
+  .hero-copy,
+  .hero-summary,
+  .dashboard-card {
+    border-radius: 16px;
+  }
+
   .page-header h1 {
     font-size: 1.5rem;
   }

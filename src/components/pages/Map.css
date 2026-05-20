@@ -1,7 +1,8 @@
 .map-page {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 64px); /* Account for navigation */
+  gap: 1rem;
+  min-height: calc(100vh - 64px); /* Account for navigation */
   background: var(--color-background);
 }
 
@@ -21,6 +22,168 @@
 .map-header p {
   color: var(--color-text-light);
   font-size: 1rem;
+}
+
+.map-workbench {
+  display: grid;
+  grid-template-columns: minmax(320px, 360px) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+  flex: 1;
+  min-height: 0;
+}
+
+.route-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.planner-section {
+  background: white;
+  border: 1px solid var(--color-border);
+  border-radius: 18px;
+  padding: 1rem;
+  box-shadow: 0 8px 24px rgba(32, 33, 36, 0.06);
+}
+
+.section-kicker {
+  margin-bottom: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.location-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.location-card p,
+.preference-summary,
+.route-message,
+.route-note,
+.route-warnings {
+  color: var(--color-text-light);
+}
+
+.text-button {
+  align-self: flex-start;
+  border: none;
+  background: none;
+  color: var(--color-primary-dark);
+  font-weight: 700;
+  padding: 0;
+  cursor: pointer;
+}
+
+.text-button:hover {
+  text-decoration: underline;
+}
+
+.destination-list {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.destination-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  width: 100%;
+  text-align: left;
+  padding: 0.9rem 1rem;
+  border-radius: 14px;
+  border: 1px solid var(--color-border);
+  background: var(--color-background-alt);
+  cursor: pointer;
+  color: var(--color-text);
+}
+
+.destination-card.selected {
+  border-color: var(--color-primary);
+  background: #e8f0fe;
+}
+
+.destination-card strong {
+  font-size: 1rem;
+}
+
+.destination-card span {
+  color: var(--color-text-light);
+}
+
+.preference-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.preference-chip {
+  min-height: 42px;
+  padding: 0.5rem 0.9rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: white;
+  color: var(--color-text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.preference-chip.active {
+  background: var(--color-primary);
+  color: white;
+  border-color: var(--color-primary);
+}
+
+.planner-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.route-message {
+  min-height: 1.5rem;
+}
+
+.route-result {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.route-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.route-metrics div {
+  padding: 0.75rem;
+  border-radius: 12px;
+  background: var(--color-background-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.route-metrics span {
+  font-size: 0.8rem;
+  color: var(--color-text-light);
+}
+
+.route-metrics strong {
+  font-size: 1rem;
+  color: var(--color-text);
+}
+
+.route-warnings ul {
+  margin-top: 0.5rem;
+  padding-left: 1.2rem;
 }
 
 .filter-bar {
@@ -85,6 +248,7 @@
   position: relative;
   overflow: hidden;
   background: var(--color-background-alt);
+  min-height: 520px;
 }
 
 .map-loading {
@@ -219,6 +383,11 @@
   border-color: var(--color-primary);
 }
 
+.route-button:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
 .route-button:focus {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
@@ -239,6 +408,22 @@
     font-size: 1.5rem;
   }
 
+  .map-workbench {
+    grid-template-columns: 1fr;
+  }
+
+  .route-panel {
+    order: 1;
+  }
+
+  .map-stack {
+    order: 2;
+  }
+
+  .route-metrics {
+    grid-template-columns: 1fr;
+  }
+
   .filter-label {
     display: none;
   }
@@ -255,6 +440,10 @@
 
   .route-button span {
     font-size: 0.9375rem;
+  }
+
+  .map-container {
+    min-height: 420px;
   }
 }
 
