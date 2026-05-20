@@ -14,6 +14,7 @@ sys.path.append(str(Path(__file__).parent.parent))
 from models.yolo import YOLOSegModel
 from utils.inference import post_process_detections
 from config.yolov8_sidewalk import load_config
+from api.segment_service import assess_segment_accessibility, SegmentAccessibilityAssessment
 
 app = FastAPI(
     title="AccessNav ML API",
@@ -51,6 +52,22 @@ class AnalysisResponse(BaseModel):
     detections: List[Detection]
     image_metadata: ImageMetadata
     processing_time_ms: float
+
+
+class SegmentAssessmentRequest(BaseModel):
+    segment_id: str
+    detections: List[Detection]
+    image_metadata: Optional[ImageMetadata] = None
+
+
+class SegmentAssessmentResponse(BaseModel):
+    segment_id: str
+    accessible: bool
+    accessibility_score: float
+    confidence: float
+    include_in_pathfinding: bool
+    reasons: List[str]
+    feature_counts: dict
 
 # Global model instance
 model = None
@@ -238,6 +255,18 @@ async def analyze_image(file: UploadFile = File(...)):
         error_detail = f"Processing error: {type(e).__name__}: {str(e)}\n{traceback.format_exc()}"
         print(error_detail)
         raise HTTPException(status_code=500, detail=error_detail[:500])
+
+
+@app.post("/api/v1/segments/assess", response_model=SegmentAssessmentResponse)
+async def assess_segment(request: SegmentAssessmentRequest):
+    """Assess whether a segment should be included in accessible pathfinding."""
+    assessment = assess_segment_accessibility(
+        segment_id=request.segment_id,
+        detections=[d.model_dump() for d in request.detections],
+        image_metadata=request.image_metadata.model_dump() if request.image_metadata else None,
+    )
+
+    return SegmentAssessmentResponse(**assessment.__dict__)
 
 def preprocess_image(img: np.ndarray, target_size: int = 640) -> np.ndarray:
     """Resize and pad image to target size"""

@@ -41,6 +41,52 @@ Content-Type: multipart/form-data
 Body: file (image file - jpg, png)
 ```
 
+### Assess Segment Accessibility
+```
+POST /api/v1/segments/assess
+Content-Type: application/json
+```
+
+Body:
+```json
+{
+  "segment_id": "segment-123",
+  "detections": [
+    {
+      "class_name": "sidewalk",
+      "confidence": 0.91,
+      "bbox": [10.5, 20.3, 450.2, 580.1]
+    }
+  ],
+  "image_metadata": {
+    "width": 640,
+    "height": 640,
+    "sidewalk_coverage": 0.601,
+    "num_obstacles": 2,
+    "num_ramps": 1,
+    "num_defects": 0
+  }
+}
+```
+
+**Response:**
+```json
+{
+  "segment_id": "segment-123",
+  "accessible": true,
+  "accessibility_score": 0.82,
+  "confidence": 0.91,
+  "include_in_pathfinding": true,
+  "reasons": ["Sidewalk surface detected", "Curb ramp detected"],
+  "feature_counts": {
+    "sidewalk": 1,
+    "curb_ramp": 1,
+    "obstacle": 0,
+    "surface_defect": 0
+  }
+}
+```
+
 **Response:**
 ```json
 {
