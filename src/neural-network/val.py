@@ -12,8 +12,9 @@ from utils.loss import box_cxcywh_to_xyxy
 def parse_args():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cfg", type=str, default="config/yolov8_sidewalk.yaml")
-    ap.add_argument("--data_list", type=str, default="data/splits/val.txt")
-    ap.add_argument("--img_dir", type=str, default="data/images/val")
+    ap.add_argument("--data_list", type=str, default="data/unified/splits/val.txt")
+    ap.add_argument("--img_dir", type=str, default="data/unified/images/val")
+    ap.add_argument("--data_root", type=str, default="data/unified")
     ap.add_argument("--weights", type=str, required=True)
     ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--device", type=str, default="cuda:0")
@@ -35,7 +36,7 @@ def main():
     model.load_state_dict(ckpt["model"])
     model.eval()
 
-    ds = YoloDetSegDataset("data", split="val", img_size=args.imgsz, augment=False)
+    ds = YoloDetSegDataset(args.data_root, split="val", img_size=args.imgsz, augment=False)
     dl = DataLoader(ds, batch_size=1, shuffle=False, num_workers=1, collate_fn=collate_fn)
 
     all_pred_boxes = []

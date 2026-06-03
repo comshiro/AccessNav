@@ -110,13 +110,19 @@ class FocalBCE(nn.Module): # BCE - Binary Cross Entropy, Focal Loss - pentru cla
 
 class DetectionSegLoss(nn.Module):
 
-    def __init__(self, num_classes, mask_weight=1.0, cls_weight=1.0, box_weight=5.0):
+    def __init__(self, num_classes, mask_weight=1.0, cls_weight=1.0, box_weight=5.0, img_size=640, class_weights=None):
         super().__init__()
         self.num_classes = num_classes
         self.mask_weight = mask_weight
         self.cls_weight = cls_weight
         self.box_weight = box_weight
+        self.img_size = img_size
         self.focal = FocalBCE(gamma=2.0, alpha=0.25)
+        # Per-class loss multipliers — use to compensate for class imbalance
+        if class_weights is not None:
+            self.register_buffer('class_weights', torch.tensor(class_weights, dtype=torch.float32))
+        else:
+            self.class_weights = None
 
     def forward(self, outputs: Dict, targets: Dict, proto, mask_targets=None):
 
@@ -167,11 +173,46 @@ class DetectionSegLoss(nn.Module):
             cls_onehot = torch.zeros((tcls.shape[0], self.num_classes),
                                      device=device)
             cls_onehot[torch.arange(tcls.shape[0]), tcls] = 1.0
-            cls_loss = self.focal(pred_cls_cells, cls_onehot)
+            # Per-sample class weights to compensate for imbalance
+            if self.class_weights is not None:
+                focal_per = self.focal.__class__(gamma=self.focal.gamma, alpha=self.focal.alpha, reduction='none')
+                raw = focal_per(pred_cls_cells, cls_onehot)  # (K, C)
+                sample_w = self.class_weights.to(device)[tcls].unsqueeze(1)  # (K, 1)
+                cls_loss = (raw * sample_w).mean()
+            else:
+                cls_loss = self.focal(pred_cls_cells, cls_onehot)
 
-            # Mask loss (placeholder simplu: 0 la început dacă nu ai GT)
-            mask_loss = torch.tensor(0., device=device)
-            # TODO: după ce implementezi pipeline-ul coef->proto->crop->mask_gt, calculezi BCE aici.
+            # Mask loss: box-supervised segmentation (bbox pixels = foreground GT)
+            # coef_cells: (K, P) — coefficients for each matched cell
+            coef_cells = coef_pred[b_idx, :, y_idx, x_idx]  # (K, P)
+            Hp, Wp = proto.shape[-2], proto.shape[-1]
+            K = b_idx.shape[0]
+            mask_loss_sum = torch.tensor(0., device=device)
+            valid_masks = 0
+            # Cast to float32 to avoid fp16 overflow in the einsum (128x128 x 32 coeffs)
+            proto_f32 = proto.float()
+            for k in range(K):
+                b = b_idx[k].item()
+                coef_k = coef_cells[k].float()  # (P,) in fp32
+                # Logit mask: sum_p coef_k[p] * proto[b, p, :, :] -> (Hp, Wp)
+                logit_mask = torch.einsum('p,phw->hw', coef_k, proto_f32[b]).clamp(-20., 20.)
+                # GT bbox in proto-space coordinates
+                sx = Wp / self.img_size
+                sy = Hp / self.img_size
+                x1 = int((target_xyxy[k, 0] * sx).clamp(0, Wp - 1).item())
+                y1 = int((target_xyxy[k, 1] * sy).clamp(0, Hp - 1).item())
+                x2 = int((target_xyxy[k, 2] * sx).clamp(0, Wp).item())
+                y2 = int((target_xyxy[k, 3] * sy).clamp(0, Hp).item())
+                if x2 <= x1 or y2 <= y1:
+                    continue
+                # Crop-and-BCE: foreground inside bbox = 1, loss only in cropped region
+                logit_crop = logit_mask[y1:y2, x1:x2]
+                gt_crop = torch.ones_like(logit_crop)
+                mask_loss_sum = mask_loss_sum + F.binary_cross_entropy_with_logits(
+                    logit_crop, gt_crop, reduction='mean'
+                )
+                valid_masks += 1
+            mask_loss = mask_loss_sum / max(valid_masks, 1)
 
             # Accumulate weighted losses per-sample to avoid amplification across levels
             total_box_loss += box_loss * self.box_weight
@@ -180,7 +221,14 @@ class DetectionSegLoss(nn.Module):
             count += 1
 
         if count == 0:
-            total = total_box_loss + total_cls_loss + total_mask_loss
+            bg_cls_loss = torch.tensor(0.0, device=device)
+            for pred in outputs.values():
+                cls_logits = pred["cls"].permute(0, 2, 3, 1).reshape(-1, self.num_classes)
+                bg_targets = torch.zeros_like(cls_logits)
+                bg_cls_loss = bg_cls_loss + self.focal(cls_logits, bg_targets)
+
+            total_cls_loss = bg_cls_loss * self.cls_weight
+            total = total_cls_loss
         else:
             # Losses already weighted per-level, just average across levels
             total = (total_box_loss + total_cls_loss + total_mask_loss) / count

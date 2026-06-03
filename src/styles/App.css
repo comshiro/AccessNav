@@ -150,6 +150,31 @@
   color: var(--color-text-light);
 }
 
+.summary-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0.55rem 0.85rem;
+  border-radius: 999px;
+  font-weight: 700;
+}
+
+.status-pill.live {
+  background: rgba(17, 124, 65, 0.12);
+  color: #117c41;
+}
+
+.status-pill.placeholder {
+  background: rgba(95, 99, 104, 0.12);
+  color: var(--color-text-light);
+}
+
 .summary-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

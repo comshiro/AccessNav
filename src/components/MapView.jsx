@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents } from 'react-leaflet';
+import { MapContainer, Marker, Popup, Polyline, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import './MapView.css';
@@ -28,28 +28,32 @@ const createAccessibleIcon = (type, color) => {
 };
 
 // Component to handle map events and user location
-function MapController({ center, onLocationFound, userLocation }) {
+function MapController({ center, onLocationFound, onMapClick, routeCoordinates, userLocation }) {
   const map = useMap();
 
+  // Single effect with priority: route bounds > user location > generic center
   useEffect(() => {
-    if (center) {
+    if (routeCoordinates && routeCoordinates.length > 1) {
+      map.fitBounds(routeCoordinates, { padding: [40, 40] });
+    } else if (userLocation) {
+      map.setView(userLocation, 16);
+    } else if (center) {
       map.setView(center, map.getZoom());
     }
-  }, [center, map]);
+  }, [center, map, routeCoordinates, userLocation]);
 
   useMapEvents({
     locationfound(e) {
       if (onLocationFound) {
-        onLocationFound(e.latlng);
+        onLocationFound(e);
+      }
+    },
+    click(e) {
+      if (onMapClick) {
+        onMapClick(e.latlng);
       }
     },
   });
-
-  useEffect(() => {
-    if (userLocation) {
-      map.setView(userLocation, 16);
-    }
-  }, [userLocation, map]);
 
   return null;
 }
@@ -66,12 +70,15 @@ function MapController({ center, onLocationFound, userLocation }) {
  * @param {Array} props.userLocation - User's current location [lat, lng]
  */
 export default function MapView({
-  center = [40.7128, -74.0060], // Default to NYC
-  zoom = 13,
+  center = [48.0, 20.0], // Central Europe default
+  zoom = 5,
   markers = [],
   filters = {},
   onLocationFound,
+  onMapClick,
+  routeCoordinates = [],
   userLocation,
+  destinationLocation = null,
 }) {
   const mapRef = useRef(null);
   const [isLocating, setIsLocating] = useState(false);
@@ -95,7 +102,13 @@ export default function MapView({
   const handleLocateUser = () => {
     setIsLocating(true);
     if (mapRef.current) {
-      mapRef.current.locate({ setView: true, maxZoom: 16 });
+      mapRef.current.locate({
+        setView: true,
+        maxZoom: 16,
+        enableHighAccuracy: true,
+        timeout: 10000,
+        maximumAge: 0,
+      });
     }
     setTimeout(() => setIsLocating(false), 2000);
   };
@@ -121,8 +134,41 @@ export default function MapView({
         <MapController
           center={center}
           onLocationFound={onLocationFound}
+          onMapClick={onMapClick}
+          routeCoordinates={routeCoordinates}
           userLocation={userLocation}
         />
+
+        {routeCoordinates.length > 1 && (
+          <Polyline
+            positions={routeCoordinates}
+            pathOptions={{ color: '#0F9D58', weight: 6, opacity: 0.85 }}
+          />
+        )}
+
+        {/* Destination marker */}
+        {destinationLocation && (
+          <Marker
+            position={destinationLocation}
+            icon={L.divIcon({
+              className: 'destination-marker',
+              html: `
+                <div class="destination-pin" role="img" aria-label="Route destination">
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#EA4335" width="28" height="28">
+                    <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z"/>
+                  </svg>
+                </div>
+              `,
+              iconSize: [28, 36],
+              iconAnchor: [14, 36],
+              popupAnchor: [0, -36],
+            })}
+          >
+            <Popup>
+              <strong>Destination</strong>
+            </Popup>
+          </Marker>
+        )}
 
         {/* User location marker */}
         {userLocation && (

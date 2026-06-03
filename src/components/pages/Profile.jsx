@@ -2,14 +2,14 @@ export default function Profile() {
   return (
     <div className="page-container">
       <header className="page-header">
-        <h1>Profile</h1>
-        <p>Manage your accessibility preferences</p>
+        <h1>Profile Placeholder</h1>
+        <p>This page is intentionally reserved for future saved settings and community features.</p>
       </header>
       
       <div className="profile-content">
         <section className="profile-section">
-          <h2>Accessibility Preferences</h2>
-          <p>Set your preferences to get personalized routes:</p>
+          <h2>Not connected yet</h2>
+          <p>The items below are UI placeholders only. The working route preferences currently live on the map page.</p>
           <ul>
             <li>Avoid stairs</li>
             <li>Prefer public transport</li>
@@ -19,8 +19,8 @@ export default function Profile() {
         </section>
         
         <section className="profile-section">
-          <h2>Your Reviews</h2>
-          <p>Help the community by sharing your accessibility experiences</p>
+          <h2>Future community section</h2>
+          <p>Saved reviews, check-ins, and account-level preferences will go here later.</p>
         </section>
       </div>
     </div>

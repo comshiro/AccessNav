@@ -1,7 +1,7 @@
 data:
-  train: data/splits/train.txt
-  val: data/splits/val.txt
-  test: data/splits/test.txt
+  train: data/unified/splits/train.txt
+  val:   data/unified/splits/val.txt
+  test:  data/unified/splits/test.txt
   names: [sidewalk, obstacle, curb_ramp, surface_defect]
 
 model:

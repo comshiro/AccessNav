@@ -15,14 +15,14 @@ def autopad(k, p=None):
 
 class Conv(nn.Module):
 
-    def __init__(self, c_in, c_out, k=3, s=1, p=None, g=1, act=True):
-        super().__init__()
-        self.conv = nn.Conv2d(c_in, c_out, k, s, autopad(k, p), groups=g, bias=False)
-        self.bn = nn.BatchNorm2d(c_out, eps=1e-3, momentum=0.03)
-        self.act = nn.SiLU(inplace=True) if act else nn.Identity()
+        def __init__(self, c_in, c_out, k=3, s=1, p=None, g=1, act=True):
+            super().__init__()
+            self.conv = nn.Conv2d(c_in, c_out, k, s, autopad(k, p), groups=g, bias=False)
+            self.bn = nn.BatchNorm2d(c_out, eps=1e-3, momentum=0.03)
+            self.act = nn.SiLU(inplace=True) if act else nn.Identity()
 
-    def forward(self, x):
-        return self.act(self.bn(self.conv(x)))
+        def forward(self, x):
+            return self.act(self.bn(self.conv(x)))
 
 
 class Bottleneck(nn.Module): # ajuta sa propagam gradientul si sa crestem adancimea retelei

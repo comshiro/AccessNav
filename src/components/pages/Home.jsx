@@ -1,88 +1,86 @@
 import { Link } from 'react-router-dom';
 
 export default function Home() {
-  const routeChecks = [
-    'Avoid stairs and steep slopes',
-    'Prefer ramps, elevators, and curb cuts',
-    'Use accessible transit when available',
-    'Surface alerts from community reviews',
+  const workingNow = [
+    'Accessible route planning from a start point to a destination',
+    'Route preferences that affect which graph edges are allowed',
+    'Map rendering with the selected route drawn on top',
+    'Backend route scoring driven by the model API',
   ];
 
-  const statusCards = [
-    { label: 'Accessible routes', value: '12', detail: 'Ready to review in your area' },
-    { label: 'Recent check-ins', value: '4', detail: 'Verified by the community' },
-    { label: 'Warnings', value: '2', detail: 'Potential barriers nearby' },
+  const placeholderItems = [
+    'Profile management and saved preferences',
+    'Community reviews and check-ins',
+    'Verified nearby accessibility points of interest',
   ];
 
   return (
     <div className="page-container dashboard-page">
       <section className="hero-panel">
         <div className="hero-copy">
-          <p className="eyebrow">Accessible navigation</p>
-          <h1>Plan routes that fit the way you move through the city.</h1>
+          <p className="eyebrow">Working now</p>
+          <h1>Accessible route planning is the current working feature.</h1>
           <p className="hero-text">
-            AccessNav blends community accessibility data, map context, and your own preferences
-            to help you choose a safer, shorter, more usable path.
+            The map view is the main product surface right now. It can calculate a route,
+            apply accessibility preferences, and render the resulting path on the map.
           </p>
 
           <div className="hero-actions">
             <Link className="cta-button primary" to="/map">
-              Open map
+              Open working route planner
             </Link>
             <Link className="cta-button secondary" to="/profile">
-              Review preferences
+              View placeholders
             </Link>
           </div>
         </div>
 
-        <aside className="hero-summary" aria-label="Current route summary">
+        <aside className="hero-summary" aria-label="Current product status">
           <div className="summary-card highlight">
-            <span className="summary-label">Current plan</span>
-            <strong>Accessible commute to Downtown Library</strong>
-            <p>Shortest safe route with ramps and elevator access preferred.</p>
+            <span className="summary-label">Current focus</span>
+            <strong>Route planner demo</strong>
+            <p>Use the map page to test route generation, preference toggles, and route rendering.</p>
           </div>
 
-          <div className="summary-stats" role="list" aria-label="Route status">
-            {statusCards.map((item) => (
-              <div className="summary-stat" role="listitem" key={item.label}>
-                <span className="stat-value">{item.value}</span>
-                <span className="stat-label">{item.label}</span>
-                <small>{item.detail}</small>
-              </div>
-            ))}
+          <div className="summary-status" role="list" aria-label="Implementation status">
+            <div className="status-pill live" role="listitem">Live route planning</div>
+            <div className="status-pill live" role="listitem">Live backend API</div>
+            <div className="status-pill placeholder" role="listitem">Reviews placeholder</div>
+            <div className="status-pill placeholder" role="listitem">Profile placeholder</div>
           </div>
         </aside>
       </section>
 
-      <section className="dashboard-grid" aria-label="Quick actions and route checks">
+      <section className="dashboard-grid" aria-label="Working features and placeholders">
         <div className="dashboard-card">
-          <p className="card-kicker">Quick start</p>
-          <h2>Start planning in two steps</h2>
-          <ol className="step-list">
-            <li>Pick your accessibility preferences.</li>
-            <li>Choose a destination and review the safest route.</li>
-          </ol>
+          <p className="card-kicker">Live demo</p>
+          <h2>What works today</h2>
+          <ul className="check-list">
+            {workingNow.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
         </div>
 
         <div className="dashboard-card">
-          <p className="card-kicker">What the route engine checks</p>
-          <h2>Accessibility filters for every segment</h2>
+          <p className="card-kicker">Placeholder areas</p>
+          <h2>What is not wired yet</h2>
           <ul className="check-list">
-            {routeChecks.map((check) => (
-              <li key={check}>{check}</li>
+            {placeholderItems.map((item) => (
+              <li key={item}>{item}</li>
             ))}
           </ul>
         </div>
 
         <div className="dashboard-card accent-card">
-          <p className="card-kicker">Next action</p>
-          <h2>Open the map to test a real route</h2>
+          <p className="card-kicker">Use this first</p>
+          <h2>Open the map to test the real flow</h2>
           <p>
-            The map view will become the main working surface for route selection, barrier alerts,
-            and accessible path calculation.
+            Start on the map page if you want to evaluate the actual working feature set. The
+            profile page is intentionally a placeholder for future work.
           </p>
           <Link className="text-link" to="/map">
-            Go to map view
+            Go to route planner
           </Link>
         </div>
       </section>

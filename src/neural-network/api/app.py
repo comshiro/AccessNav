@@ -1,24 +1,31 @@
-from fastapi import FastAPI, File, UploadFile, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+import os
+import sys
+import time
+import math
+from pathlib import Path
 from typing import List, Optional
-import torch
+from urllib.parse import urlencode, urlparse
+from urllib.request import urlopen
+
 import cv2
 import numpy as np
-from pathlib import Path
-import sys
+import torch
+import yaml
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 
 # Add parent directory to path for imports
 sys.path.append(str(Path(__file__).parent.parent))
 
 from models.yolo import YOLOSegModel
-from utils.inference import post_process_detections
-from config.yolov8_sidewalk import load_config
 from api.segment_service import assess_segment_accessibility, SegmentAccessibilityAssessment
+from api.pathfinder import compute_shortest_path
+from utils.targets import STRIDES
 
 app = FastAPI(
     title="AccessNav ML API",
-    description="YOLOv8-based accessibility detection for sidewalk analysis",
+    description="Minimal FastAPI inference API for sidewalk accessibility detection",
     version="1.0.0"
 )
 
@@ -69,52 +76,496 @@ class SegmentAssessmentResponse(BaseModel):
     reasons: List[str]
     feature_counts: dict
 
+
+class RouteRequest(BaseModel):
+    graph: dict
+    source: str
+    target: str
+    excluded_segments: Optional[List[str]] = None
+    analyze_segments: bool = True
+
+
+class RouteSegmentResult(BaseModel):
+    segment_id: str
+    accessible: bool
+    confidence: float
+    reasons: List[str]
+    feature_counts: dict
+    images_analyzed: int
+
+
+class RouteResponse(BaseModel):
+    nodes: List[str]
+    total_weight: float
+    estimated_meters: Optional[float] = None
+    coordinates: List[List[float]] = []
+    excluded_segments: List[str] = []
+    analyzed_segments: List[RouteSegmentResult] = []
+    warnings: List[str] = []
+
 # Global model instance
 model = None
 device = None
 class_names = ["sidewalk", "obstacle", "curb_ramp", "surface_defect"]
+model_status = {
+    "loaded": False,
+    "checkpoint": None,
+    "error": None,
+}
+
+
+def _load_env_file() -> None:
+    env_candidates = [
+        Path(__file__).resolve().parents[3] / ".env",
+        Path(__file__).resolve().parents[2] / ".env",
+    ]
+    env_path = next((candidate for candidate in env_candidates if candidate.exists()), None)
+    if env_path is None:
+        return
+
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+_load_env_file()
+
+
+def _resolve_model_path() -> Path:
+    configured = os.environ.get("MODEL_PATH")
+    if configured:
+        return Path(configured)
+
+    candidates = [
+        Path(__file__).parent.parent / "experiments" / "unified_v1" / "best.pt",
+        Path(__file__).parent.parent / "experiments" / "smoke" / "best.pt",
+        Path(__file__).parent.parent / "experiments" / "debug_run" / "best.pt",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return candidates[0]
+
+
+def _get_node_lat_lng(node: dict) -> Optional[tuple[float, float]]:
+    if "lat" in node and "lng" in node:
+        return float(node["lat"]), float(node["lng"])
+    if "y" in node and "x" in node:
+        return float(node["y"]), float(node["x"])
+    return None
+
+
+def _haversine_meters(start: tuple[float, float], end: tuple[float, float]) -> float:
+    lat1, lon1 = map(math.radians, start)
+    lat2, lon2 = map(math.radians, end)
+    dlat = lat2 - lat1
+    dlon = lon2 - lon1
+    a = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+    return 6371000 * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def _interpolate_lat_lng(start: tuple[float, float], end: tuple[float, float], ratio: float) -> tuple[float, float]:
+    return (
+        start[0] + (end[0] - start[0]) * ratio,
+        start[1] + (end[1] - start[1]) * ratio,
+    )
+
+
+def _bearing_degrees(start: tuple[float, float], end: tuple[float, float]) -> float:
+    lat1, lon1 = map(math.radians, start)
+    lat2, lon2 = map(math.radians, end)
+    dlon = lon2 - lon1
+    x = math.sin(dlon) * math.cos(lat2)
+    y = math.cos(lat1) * math.sin(lat2) - math.sin(lat1) * math.cos(lat2) * math.cos(dlon)
+    bearing = math.degrees(math.atan2(x, y))
+    return (bearing + 360.0) % 360.0
+
+
+def _sample_edge_points(start: tuple[float, float], end: tuple[float, float]) -> List[tuple[float, float]]:
+    distance = _haversine_meters(start, end)
+    spacing = max(10.0, float(os.environ.get("GSV_SAMPLE_SPACING_METERS", "35")))
+    max_samples = max(1, int(os.environ.get("GSV_MAX_SAMPLES_PER_EDGE", "2")))
+
+    if distance <= spacing:
+        return [_interpolate_lat_lng(start, end, 0.5)]
+
+    approx_samples = min(max_samples, max(1, int(distance // spacing)))
+    return [
+        _interpolate_lat_lng(start, end, (idx + 1) / (approx_samples + 1))
+        for idx in range(approx_samples)
+    ]
+
+
+def _gsv_image_url(lat: float, lng: float, heading: float) -> str:
+    query = urlencode({
+        "size": os.environ.get("GSV_IMAGE_SIZE", "640x640"),
+        "location": f"{lat:.6f},{lng:.6f}",
+        "heading": f"{heading:.1f}",
+        "pitch": os.environ.get("GSV_PITCH", "0"),
+        "fov": os.environ.get("GSV_FOV", "90"),
+        "key": os.environ["GSV_API_KEY"],
+    })
+    return f"https://maps.googleapis.com/maps/api/streetview?{query}"
+
+
+def _gsv_metadata_has_imagery(lat: float, lng: float, heading: float) -> bool:
+    query = urlencode({
+        "size": os.environ.get("GSV_IMAGE_SIZE", "640x640"),
+        "location": f"{lat:.6f},{lng:.6f}",
+        "heading": f"{heading:.1f}",
+        "pitch": os.environ.get("GSV_PITCH", "0"),
+        "fov": os.environ.get("GSV_FOV", "90"),
+        "key": os.environ["GSV_API_KEY"],
+    })
+    metadata_url = f"https://maps.googleapis.com/maps/api/streetview/metadata?{query}"
+    with urlopen(metadata_url, timeout=15) as response:
+        payload = response.read().decode("utf-8")
+    data = yaml.safe_load(payload)
+    return str(data.get("status", "")).upper() == "OK"
+
+
+def _gsv_sources_for_edge(graph: dict, edge: dict) -> tuple[List[str], List[str]]:
+    warnings: List[str] = []
+    if not os.environ.get("GSV_API_KEY"):
+        warnings.append("GSV_API_KEY is not configured; skipping Street View sampling")
+        return [], warnings
+
+    nodes = {node["id"]: node for node in graph.get("nodes", [])}
+    start_node = nodes.get(edge.get("u"))
+    end_node = nodes.get(edge.get("v"))
+    if not start_node or not end_node:
+        warnings.append(f"Missing node geometry for edge {edge.get('segment_id')}")
+        return [], warnings
+
+    start = _get_node_lat_lng(start_node)
+    end = _get_node_lat_lng(end_node)
+    if not start or not end:
+        warnings.append(f"Missing lat/lng coordinates for edge {edge.get('segment_id')}")
+        return [], warnings
+
+    heading = _bearing_degrees(start, end)
+    sources: List[str] = []
+    for lat, lng in _sample_edge_points(start, end):
+        try:
+            if _gsv_metadata_has_imagery(lat, lng, heading):
+                sources.append(_gsv_image_url(lat, lng, heading))
+        except Exception as exc:
+            warnings.append(f"GSV lookup failed for {edge.get('segment_id')}: {exc}")
+
+    return sources, warnings
+
+
+def _decode_detections(preds: dict, img_size: int, orig_h: int, orig_w: int,
+                       conf_thresh: float, iou_thresh: float, topk_per_level: int) -> List[Detection]:
+    all_boxes = []
+    all_scores = []
+    all_classes = []
+
+    for lvl, pred in preds.items():
+        stride = STRIDES[lvl]
+        box = pred["box"][0]
+        cls_logits = pred["cls"][0]
+        height, width = box.shape[-2], box.shape[-1]
+
+        ys, xs = torch.meshgrid(
+            torch.arange(height, device=box.device),
+            torch.arange(width, device=box.device),
+            indexing="ij",
+        )
+        tx, ty, tw, th = box[0], box[1], box[2], box[3]
+        cx = (xs + tx).float() * stride
+        cy = (ys + ty).float() * stride
+        bw = (tw * stride).clamp(min=1e-3)
+        bh = (th * stride).clamp(min=1e-3)
+
+        cls_scores = torch.sigmoid(cls_logits).view(len(class_names), -1).transpose(0, 1)
+        scores, cls_ids = torch.max(cls_scores, dim=1)
+        keep = scores >= conf_thresh
+        if keep.sum() == 0:
+            continue
+
+        cx = cx.reshape(-1)[keep]
+        cy = cy.reshape(-1)[keep]
+        bw = bw.reshape(-1)[keep]
+        bh = bh.reshape(-1)[keep]
+        scores = scores[keep]
+        cls_ids = cls_ids[keep]
+
+        if scores.numel() > topk_per_level:
+            scores, idxs = torch.topk(scores, topk_per_level)
+            cx = cx[idxs]
+            cy = cy[idxs]
+            bw = bw[idxs]
+            bh = bh[idxs]
+            cls_ids = cls_ids[idxs]
+
+        x1 = (cx - bw / 2).clamp(0, img_size)
+        y1 = (cy - bh / 2).clamp(0, img_size)
+        x2 = (cx + bw / 2).clamp(0, img_size)
+        y2 = (cy + bh / 2).clamp(0, img_size)
+        boxes = torch.stack([x1, y1, x2, y2], dim=1)
+
+        all_boxes.append(boxes)
+        all_scores.append(scores)
+        all_classes.append(cls_ids)
+
+    if not all_boxes:
+        return []
+
+    boxes = torch.cat(all_boxes, dim=0)
+    scores = torch.cat(all_scores, dim=0)
+    classes = torch.cat(all_classes, dim=0)
+
+    # Class-aware NMS without extra dependencies.
+    keep_indices = []
+    for class_id in torch.unique(classes):
+        class_mask = classes == class_id
+        cls_boxes = boxes[class_mask]
+        cls_scores = scores[class_mask]
+        cls_indices = torch.where(class_mask)[0]
+        order = torch.argsort(cls_scores, descending=True)
+
+        while order.numel() > 0:
+            current = order[0]
+            keep_indices.append(cls_indices[current].item())
+            if order.numel() == 1:
+                break
+
+            current_box = cls_boxes[current]
+            other_boxes = cls_boxes[order[1:]]
+
+            xx1 = torch.maximum(current_box[0], other_boxes[:, 0])
+            yy1 = torch.maximum(current_box[1], other_boxes[:, 1])
+            xx2 = torch.minimum(current_box[2], other_boxes[:, 2])
+            yy2 = torch.minimum(current_box[3], other_boxes[:, 3])
+
+            inter_w = (xx2 - xx1).clamp(min=0)
+            inter_h = (yy2 - yy1).clamp(min=0)
+            inter = inter_w * inter_h
+            area_current = (current_box[2] - current_box[0]) * (current_box[3] - current_box[1])
+            area_others = (other_boxes[:, 2] - other_boxes[:, 0]) * (other_boxes[:, 3] - other_boxes[:, 1])
+            union = area_current + area_others - inter
+            iou = inter / (union + 1e-7)
+            order = order[1:][iou <= iou_thresh]
+
+    scale = min(img_size / orig_h, img_size / orig_w)
+    detections: List[Detection] = []
+    for idx in keep_indices:
+        x1, y1, x2, y2 = boxes[idx].tolist()
+        x1 = max(0.0, min(orig_w, x1 / scale))
+        y1 = max(0.0, min(orig_h, y1 / scale))
+        x2 = max(0.0, min(orig_w, x2 / scale))
+        y2 = max(0.0, min(orig_h, y2 / scale))
+        area = max(0.0, (x2 - x1) * (y2 - y1))
+        class_name = class_names[int(classes[idx].item())]
+
+        detections.append(
+            Detection(
+                class_name=class_name,
+                confidence=round(float(scores[idx].item()), 3),
+                bbox=[round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)],
+                segmentation_mask=None,
+                area=round(area, 1),
+                width_estimate=round((x2 - x1) / 50.0, 2) if class_name == "sidewalk" else None,
+            )
+        )
+
+    detections.sort(key=lambda det: det.confidence, reverse=True)
+    return detections
+
+
+def _run_model_on_rgb_image(
+    img_rgb: np.ndarray,
+    conf_thresh: float,
+    iou_thresh: float,
+    topk_per_level: int,
+) -> tuple[List[Detection], ImageMetadata]:
+    orig_h, orig_w = img_rgb.shape[:2]
+    img_resized = preprocess_image(img_rgb, target_size=640)
+    img_tensor = torch.from_numpy(img_resized).permute(2, 0, 1).float() / 255.0
+    img_tensor = img_tensor.unsqueeze(0).to(device)
+
+    with torch.no_grad():
+        outputs = model(img_tensor)
+
+    detections = _decode_detections(
+        outputs["preds"],
+        img_size=640,
+        orig_h=orig_h,
+        orig_w=orig_w,
+        conf_thresh=conf_thresh,
+        iou_thresh=iou_thresh,
+        topk_per_level=topk_per_level,
+    )
+    metadata = calculate_metadata(detections, orig_h, orig_w)
+    return detections, metadata
+
+
+def _load_rgb_from_source(source: str) -> np.ndarray:
+    parsed = urlparse(source)
+    if parsed.scheme in {"http", "https"}:
+        with urlopen(source, timeout=15) as response:
+            raw = response.read()
+    else:
+        source_path = Path(source)
+        candidates = [
+            source_path,
+            Path(__file__).parent.parent / source,
+            Path(__file__).resolve().parents[2] / source.lstrip("/"),
+            Path(__file__).resolve().parents[3] / source.lstrip("/"),
+        ]
+        resolved = next((candidate for candidate in candidates if candidate.exists()), None)
+        if resolved is None:
+            raise FileNotFoundError(f"Image source not found: {source}")
+        raw = resolved.read_bytes()
+
+    nparr = np.frombuffer(raw, np.uint8)
+    img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError(f"Invalid image source: {source}")
+    return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+
+
+def _coordinates_for_path(graph: dict, nodes: List[str]) -> List[List[float]]:
+    node_lookup = {node["id"]: node for node in graph.get("nodes", [])}
+    coordinates = []
+    for node_id in nodes:
+        node = node_lookup.get(node_id)
+        if not node:
+            continue
+        if "lat" in node and "lng" in node:
+            coordinates.append([float(node["lat"]), float(node["lng"])])
+        elif "y" in node and "x" in node:
+            coordinates.append([float(node["y"]), float(node["x"])])
+    return coordinates
+
+
+def _analyze_graph_segments(graph: dict, conf_thresh: float, iou_thresh: float,
+                            topk_per_level: int) -> tuple[List[str], List[RouteSegmentResult], List[str]]:
+    excluded_segments: List[str] = []
+    analyzed_segments: List[RouteSegmentResult] = []
+    warnings: List[str] = []
+
+    for edge in graph.get("edges", []):
+        segment_id = str(edge.get("segment_id") or f"{edge.get('u')}-{edge.get('v')}")
+        image_sources = edge.get("image_sources") or edge.get("images") or []
+        if edge.get("accessible") is False:
+            excluded_segments.append(segment_id)
+            analyzed_segments.append(
+                RouteSegmentResult(
+                    segment_id=segment_id,
+                    accessible=False,
+                    confidence=1.0,
+                    reasons=["Segment marked inaccessible before route planning"],
+                    feature_counts={"sidewalk": 0, "curb_ramp": 0, "obstacle": 0, "surface_defect": 0},
+                    images_analyzed=0,
+                )
+            )
+            continue
+
+        if not image_sources:
+            auto_sources, auto_warnings = _gsv_sources_for_edge(graph, edge)
+            warnings.extend(auto_warnings)
+            image_sources = auto_sources
+        if not image_sources:
+            continue
+
+        segment_detections = []
+        coverages = []
+        images_analyzed = 0
+        for source in image_sources:
+            try:
+                rgb = _load_rgb_from_source(str(source))
+                detections, metadata = _run_model_on_rgb_image(rgb, conf_thresh, iou_thresh, topk_per_level)
+                segment_detections.extend([det.model_dump() for det in detections])
+                coverages.append(metadata.sidewalk_coverage)
+                images_analyzed += 1
+            except Exception as exc:
+                warnings.append(f"Skipped {segment_id} image '{source}': {exc}")
+
+        if images_analyzed == 0:
+            warnings.append(f"No usable imagery for segment {segment_id}; leaving it eligible")
+            continue
+
+        image_metadata = {
+            "sidewalk_coverage": round(sum(coverages) / len(coverages), 3) if coverages else 0.0,
+        }
+        assessment = assess_segment_accessibility(
+            segment_id=segment_id,
+            detections=segment_detections,
+            image_metadata=image_metadata,
+        )
+        analyzed_segments.append(
+            RouteSegmentResult(
+                segment_id=assessment.segment_id,
+                accessible=assessment.accessible,
+                confidence=assessment.confidence,
+                reasons=assessment.reasons,
+                feature_counts=assessment.feature_counts,
+                images_analyzed=images_analyzed,
+            )
+        )
+        if not assessment.include_in_pathfinding:
+            excluded_segments.append(segment_id)
+
+    return excluded_segments, analyzed_segments, warnings
 
 @app.on_event("startup")
 async def load_model():
     """Load YOLOv8 model on startup"""
-    global model, device
+    global model, device, model_status
     
     try:
-        device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+        requested_device = os.environ.get("DEVICE")
+        if requested_device:
+            device = torch.device(requested_device)
+        else:
+            device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
         print(f"Using device: {device}")
         
-        # Load config
         config_path = Path(__file__).parent.parent / "config" / "yolov8_sidewalk.yaml"
-        model_cfg = load_config(str(config_path))
+        with config_path.open("r", encoding="utf-8") as handle:
+            cfg = yaml.safe_load(handle)
         
-        # Initialize model
-        model = YOLOSegModel(model_cfg, num_classes=4)
+        model = YOLOSegModel(cfg["model"], num_classes=len(cfg["data"]["names"]))
         
-        # Load checkpoint
-        checkpoint_path = Path(__file__).parent.parent / "experiments" / "debug_run" / "best.pt"
-        if checkpoint_path.exists():
-            checkpoint = torch.load(checkpoint_path, map_location=device)
-            model.load_state_dict(checkpoint['model'])
-            print(f"Loaded checkpoint from {checkpoint_path}")
-        else:
-            print(f"Warning: No checkpoint found at {checkpoint_path}")
-            print("Model initialized with random weights (for testing only)")
+        checkpoint_path = _resolve_model_path()
+        if not checkpoint_path.exists():
+            raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
+
+        checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
+        model.load_state_dict(checkpoint["model"])
+        print(f"Loaded checkpoint from {checkpoint_path}")
         
         model.to(device)
         model.eval()
+        model_status = {
+            "loaded": True,
+            "checkpoint": str(checkpoint_path),
+            "error": None,
+        }
         print("Model loaded successfully!")
     except Exception as e:
+        model = None
+        model_status = {
+            "loaded": False,
+            "checkpoint": None,
+            "error": str(e),
+        }
         print(f"Error loading model: {e}")
-        import traceback
-        traceback.print_exc()
 
 @app.get("/")
 async def root():
     """Health check endpoint"""
     return {
         "status": "running",
-        "model_loaded": model is not None,
+        "model_loaded": model_status["loaded"],
         "device": str(device),
+        "checkpoint": model_status["checkpoint"],
+        "error": model_status["error"],
         "version": "1.0.0"
     }
 
@@ -126,13 +577,14 @@ async def analyze_image(file: UploadFile = File(...)):
     Returns detected sidewalks, obstacles, curb ramps, and surface defects.
     """
     if model is None:
-        raise HTTPException(status_code=503, detail="Model not loaded")
+        raise HTTPException(status_code=503, detail=model_status["error"] or "Model not loaded")
     
     try:
-        import time
         start_time = time.time()
+        conf_thresh = float(os.environ.get("CONF_THRESH", "0.25"))
+        iou_thresh = float(os.environ.get("IOU_THRESH", "0.45"))
+        topk_per_level = int(os.environ.get("TOPK_PER_LEVEL", "50"))
         
-        # Read and decode image
         contents = await file.read()
         nparr = np.frombuffer(contents, np.uint8)
         img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
@@ -141,118 +593,22 @@ async def analyze_image(file: UploadFile = File(...)):
             raise HTTPException(status_code=400, detail="Invalid image file")
         
         img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-        orig_h, orig_w = img_rgb.shape[:2]
-        print(f"Original image size: {orig_h}x{orig_w}")
-        
-        # Preprocess
-        img_resized = preprocess_image(img_rgb, target_size=640)
-        print(f"Resized image shape: {img_resized.shape}")
-        img_tensor = torch.from_numpy(img_resized).permute(2, 0, 1).float() / 255.0
-        img_tensor = img_tensor.unsqueeze(0).to(device)
-        print(f"Input tensor shape: {img_tensor.shape}")
-        
-        # Inference
-        with torch.no_grad():
-            outputs = model(img_tensor)
-        
-        print(f"Model inference complete")
-        
-        # For now, return mock detections since model has random weights
-        # TODO: Replace with real post-processing once model is trained
-        detections = [
-            Detection(
-                class_name="sidewalk",
-                confidence=0.85,
-                bbox=[100.0, 200.0, 500.0, 600.0],
-                segmentation_mask=None,
-                area=240000.0,
-                width_estimate=8.0
-            )
-        ]
-        
-        print(f"Created mock detections")
-        
-        # Calculate metadata
-        metadata = ImageMetadata(
-            width=orig_w,
-            height=orig_h,
-            sidewalk_coverage=0.586,
-            num_obstacles=0,
-            num_ramps=0,
-            num_defects=0
+        detections, metadata = _run_model_on_rgb_image(
+            img_rgb,
+            conf_thresh=conf_thresh,
+            iou_thresh=iou_thresh,
+            topk_per_level=topk_per_level,
         )
-        
-        print(f"Created metadata")
-        
+
         processing_time = (time.time() - start_time) * 1000
-        
-        print(f"Returning response, processing time: {processing_time}ms")
-        
+
         return AnalysisResponse(
             detections=detections,
             image_metadata=metadata,
             processing_time_ms=round(processing_time, 2)
         )
-        
-        # Original post-processing code (commented out until model is trained):
-        """
-        # Debug: Print output structure
-        print(f"Model outputs keys: {outputs.keys()}")
-        print(f"Preds type: {type(outputs['preds'])}")
-        if isinstance(outputs['preds'], list):
-            print(f"Number of pyramid levels: {len(outputs['preds'])}")
-            for i, pred in enumerate(outputs['preds']):
-                print(f"  Level {i}: {type(pred)}, keys: {pred.keys() if isinstance(pred, dict) else 'N/A'}")
-        
-        # Convert head output format to match inference expectations
-        # Head returns list of dicts with 'box', 'cls', 'coef' keys
-        # Need to concatenate them into single tensor per level
-        formatted_preds = {}
-        level_names = ['P3', 'P4', 'P5', 'P6']
-        for i, pred_dict in enumerate(outputs['preds']):
-            # pred_dict has: box (B,4,H,W), cls (B,num_classes,H,W), coef (B,num_coeffs,H,W)
-            box = pred_dict['box']  # (1, 4, H, W)
-            cls = pred_dict['cls']  # (1, 4, H, W)
-            coef = pred_dict['coef']  # (1, 32, H, W)
-            
-            # Concatenate along channel dim and reshape to (B, H*W, 4+num_classes+num_coeffs)
-            B, _, H, W = box.shape
-            box = box.permute(0, 2, 3, 1).reshape(B, H*W, 4)  # (1, H*W, 4)
-            cls = cls.permute(0, 2, 3, 1).reshape(B, H*W, cls.shape[1])  # (1, H*W, num_classes)
-            coef = coef.permute(0, 2, 3, 1).reshape(B, H*W, coef.shape[1])  # (1, H*W, 32)
-            
-            # Concatenate: [box, cls, coef]
-            formatted_preds[level_names[i]] = torch.cat([box, cls, coef], dim=2)  # (1, H*W, 4+4+32)
-        
-        formatted_outputs = {
-            'preds': formatted_preds,
-            'proto': outputs['proto']
-        }
-        
-        # Post-process
-        detections = post_process_detections(
-            formatted_outputs, 
-            orig_size=(orig_h, orig_w),
-            conf_thresh=0.25,
-            iou_thresh=0.45,
-            class_names=class_names
-        )
-        
-        # Calculate metadata
-        metadata = calculate_metadata(detections, orig_h, orig_w)
-        
-        processing_time = (time.time() - start_time) * 1000
-        
-        return AnalysisResponse(
-            detections=detections,
-            image_metadata=metadata,
-            processing_time_ms=round(processing_time, 2)
-        )
-        """
-        
     except Exception as e:
-        import traceback
-        error_detail = f"Processing error: {type(e).__name__}: {str(e)}\n{traceback.format_exc()}"
+        error_detail = f"Processing error: {type(e).__name__}: {str(e)}"
         print(error_detail)
         raise HTTPException(status_code=500, detail=error_detail[:500])
 
@@ -267,6 +623,57 @@ async def assess_segment(request: SegmentAssessmentRequest):
     )
 
     return SegmentAssessmentResponse(**assessment.__dict__)
+
+
+@app.post("/api/v1/route", response_model=RouteResponse)
+async def compute_route(request: RouteRequest):
+    """Compute shortest accessible path on a provided graph structure.
+
+    If image_sources are provided on edges, the model analyzes them first and excludes
+    segments assessed as inaccessible before running Dijkstra.
+    """
+    excluded_segments = list(request.excluded_segments or [])
+    analyzed_segments: List[RouteSegmentResult] = []
+    warnings: List[str] = []
+
+    if request.analyze_segments:
+        if model is None:
+            warnings.append("Model not loaded; route computed without segment filtering")
+        else:
+            conf_thresh = float(os.environ.get("CONF_THRESH", "0.25"))
+            iou_thresh = float(os.environ.get("IOU_THRESH", "0.45"))
+            topk_per_level = int(os.environ.get("TOPK_PER_LEVEL", "50"))
+            extra_excluded, analyzed_segments, warnings = _analyze_graph_segments(
+                request.graph,
+                conf_thresh,
+                iou_thresh,
+                topk_per_level,
+            )
+            excluded_segments.extend(extra_excluded)
+
+    # Deduplicate while keeping stable order.
+    excluded_segments = list(dict.fromkeys(excluded_segments))
+
+    result = compute_shortest_path(request.graph, request.source, request.target, excluded_segments=excluded_segments)
+    if result is None:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "message": "No route found with given constraints",
+                "excluded_segments": excluded_segments,
+                "warnings": warnings,
+            },
+        )
+    nodes, total = result
+    return RouteResponse(
+        nodes=nodes,
+        total_weight=total,
+        estimated_meters=total,
+        coordinates=_coordinates_for_path(request.graph, nodes),
+        excluded_segments=excluded_segments,
+        analyzed_segments=analyzed_segments,
+        warnings=warnings,
+    )
 
 def preprocess_image(img: np.ndarray, target_size: int = 640) -> np.ndarray:
     """Resize and pad image to target size"""
