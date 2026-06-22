@@ -46,20 +46,24 @@ export default function Welcome() {
   ];
 
   const handleNext = () => {
+    console.info('[Welcome] Next clicked', { currentSlide });
     if (currentSlide < slides.length - 1) {
       setCurrentSlide(currentSlide + 1);
     } else {
+      console.info('[Welcome] Completed intro, navigating to sign-in');
       navigate('/signin');
     }
   };
 
   const handlePrevious = () => {
+    console.info('[Welcome] Previous clicked', { currentSlide });
     if (currentSlide > 0) {
       setCurrentSlide(currentSlide - 1);
     }
   };
 
   const handleSkip = () => {
+    console.info('[Welcome] Skip intro selected');
     navigate('/signin');
   };
 

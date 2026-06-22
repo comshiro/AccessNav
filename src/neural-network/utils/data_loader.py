@@ -35,6 +35,10 @@ class YoloDetSegDataset(Dataset):
             raise FileNotFoundError(path)
         return cv2.cvtColor(im, cv2.COLOR_BGR2RGB)
 
+    def _blank(self):
+        """Return a black image when the real one can't be loaded."""
+        return np.zeros((self.img_size, self.img_size, 3), dtype=np.uint8)
+
     def _resize_pad(self, img):
         h, w = img.shape[:2]
         s = self.img_size
@@ -64,8 +68,12 @@ class YoloDetSegDataset(Dataset):
 
     def __getitem__(self, idx):
         p = self.img_paths[idx]
-        img = self._read(p)
-        img = self._resize_pad(img)
+        try:
+            img = self._read(p)
+            img = self._resize_pad(img)
+        except Exception as e:
+            print(f"[WARN] Skipping {p}: {e}")
+            img = self._blank()
         boxes, classes = self._load_labels(p)
         img = torch.from_numpy(img).permute(2,0,1).float() / 255.0
         return {
@@ -76,6 +84,10 @@ class YoloDetSegDataset(Dataset):
         }
 
 def collate_fn(batch):
+    # Filter out any None entries (should not occur now, but defensive)
+    batch = [b for b in batch if b is not None]
+    if not batch:
+        return None, [], [], []
     images = torch.stack([b["image"] for b in batch])
     boxes  = [b["boxes"] for b in batch]
     classes= [b["classes"] for b in batch]

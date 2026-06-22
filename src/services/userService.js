@@ -1,206 +1,95 @@
 /**
  * User Service
- * Handles user profile, preferences, and settings
- * TODO: Replace mock implementation with actual backend API
+ * Handles user preferences stored in Firestore, with localStorage fallback.
  */
 
+import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { auth, db } from './firebase';
+
+const DEFAULT_PREFERENCES = {
+  colorBlind: false,
+  dyslexia: false,
+  mobility: {
+    wheelchairAccessible: false,
+    avoidStairs: false,
+    needsRamps: false,
+    needsElevators: false,
+  },
+  vision: {
+    audioDescriptions: false,
+    highContrast: false,
+    screenReader: false,
+  },
+  cognitive: {
+    simplifiedNavigation: false,
+    reducedMotion: false,
+  },
+  hearing: {
+    visualAlerts: false,
+  },
+  transport: {
+    publicTransport: false,
+    walking: false,
+    wheelchair: false,
+    cycling: false,
+  },
+};
+
+function prefsToFlat(preferences) {
+  return {
+    avoidStairs: preferences.mobility?.avoidStairs ?? false,
+    preferRamps: preferences.mobility?.needsRamps ?? false,
+    stepFreeOnly: preferences.mobility?.wheelchairAccessible ?? false,
+    preferTransit: preferences.transport?.publicTransport ?? false,
+    highContrast: preferences.vision?.highContrast ?? false,
+    dyslexiaFont: preferences.dyslexia ?? false,
+    reducedMotion: preferences.cognitive?.reducedMotion ?? false,
+    audioDescriptions: preferences.vision?.audioDescriptions ?? false,
+  };
+}
+
+function applyFlatPrefs(flat) {
+  try {
+    const existing = JSON.parse(localStorage.getItem('accessnav_prefs') || '{}');
+    localStorage.setItem('accessnav_prefs', JSON.stringify({ ...existing, ...flat }));
+  } catch {}
+  if (flat.dyslexiaFont !== undefined) {
+    document.body.classList.toggle('dyslexia-mode', flat.dyslexiaFont);
+  }
+}
+
 /**
- * Save user accessibility preferences
- * @param {Object} preferences - User preferences object
- * @returns {Promise<Object>} Saved preferences
+ * Save user accessibility preferences to Firestore (and localStorage as fallback)
  */
 export async function saveUserPreferences(preferences) {
-  // Simulate API delay
-  await new Promise(resolve => setTimeout(resolve, 800));
+  const saved = { ...preferences, updatedAt: new Date().toISOString() };
 
-  // TODO: PUT /api/users/preferences
-  // Validate preferences structure
-  // Save to database
-  // Return updated preferences
+  // Always update localStorage flat prefs for immediate UI effect
+  applyFlatPrefs(prefsToFlat(preferences));
 
-  const savedPreferences = {
-    ...preferences,
-    updatedAt: new Date().toISOString(),
-  };
+  const user = auth.currentUser;
+  if (user) {
+    await setDoc(doc(db, 'users', user.uid, 'data', 'preferences'), saved, { merge: true });
+  }
 
-  // Temporarily store in localStorage
-  localStorage.setItem('userPreferences', JSON.stringify(savedPreferences));
-
-  return savedPreferences;
+  return saved;
 }
 
 /**
- * Get user accessibility preferences
- * @returns {Promise<Object>} User preferences
+ * Get user accessibility preferences from Firestore (or localStorage fallback)
  */
 export async function getUserPreferences() {
-  // Simulate API delay
-  await new Promise(resolve => setTimeout(resolve, 500));
-
-  // TODO: GET /api/users/preferences
-  // Fetch from database
-  // Return preferences or defaults
-
-  const stored = localStorage.getItem('userPreferences');
-  if (stored) {
-    return JSON.parse(stored);
+  const user = auth.currentUser;
+  if (user) {
+    const snap = await getDoc(doc(db, 'users', user.uid, 'data', 'preferences'));
+    if (snap.exists()) {
+      const data = snap.data();
+      applyFlatPrefs(prefsToFlat(data));
+      return data;
+    }
   }
 
-  // Return defaults
-  return {
-    colorBlind: false,
-    dyslexia: false,
-    mobility: {
-      wheelchairAccessible: false,
-      avoidStairs: false,
-      needsRamps: false,
-      needsElevators: false,
-    },
-    vision: {
-      audioDescriptions: false,
-      highContrast: false,
-      screenReader: false,
-    },
-    cognitive: {
-      simplifiedNavigation: false,
-      reducedMotion: false,
-    },
-    hearing: {
-      visualAlerts: false,
-    },
-    transport: {
-      publicTransport: false,
-      walking: false,
-      wheelchair: false,
-      cycling: false,
-    },
-  };
+  // No authenticated user — return defaults
+  return DEFAULT_PREFERENCES;
 }
 
-/**
- * Save emergency information
- * @param {Object} emergencyInfo - Medical info and emergency contacts
- * @returns {Promise<Object>} Saved emergency info
- */
-export async function saveEmergencyInfo(emergencyInfo) {
-  // Simulate API delay
-  await new Promise(resolve => setTimeout(resolve, 1000));
-
-  // TODO: PUT /api/users/emergency-info
-  // Encrypt sensitive data
-  // Save to database with proper security
-  // Return confirmation
-
-  const savedInfo = {
-    ...emergencyInfo,
-    updatedAt: new Date().toISOString(),
-    encrypted: true, // In production, actual encryption should happen
-  };
-
-  // Temporarily store in localStorage (NOT SECURE - for development only)
-  localStorage.setItem('emergencyInfo', JSON.stringify(savedInfo));
-
-  return savedInfo;
-}
-
-/**
- * Get emergency information
- * @returns {Promise<Object>} Emergency info
- */
-export async function getEmergencyInfo() {
-  // Simulate API delay
-  await new Promise(resolve => setTimeout(resolve, 500));
-
-  // TODO: GET /api/users/emergency-info
-  // Decrypt data
-  // Return emergency info
-
-  const stored = localStorage.getItem('emergencyInfo');
-  if (stored) {
-    return JSON.parse(stored);
-  }
-
-  // Return empty defaults
-  return {
-    medicalInfo: {
-      bloodType: '',
-      allergies: '',
-      medications: '',
-      conditions: '',
-    },
-    emergencyContact: {
-      name: '',
-      phone: '',
-      relationship: '',
-      customMessage: '',
-    },
-  };
-}
-
-/**
- * Update user profile
- * @param {Object} profileData - Profile data to update
- * @returns {Promise<Object>} Updated profile
- */
-export async function updateUserProfile(profileData) {
-  // Simulate API delay
-  await new Promise(resolve => setTimeout(resolve, 800));
-
-  // TODO: PATCH /api/users/profile
-  // Validate profile data
-  // Update database
-  // Return updated profile
-
-  const updatedProfile = {
-    ...profileData,
-    updatedAt: new Date().toISOString(),
-  };
-
-  localStorage.setItem('userProfile', JSON.stringify(updatedProfile));
-
-  return updatedProfile;
-}
-
-/**
- * Get user profile
- * @returns {Promise<Object>} User profile
- */
-export async function getUserProfile() {
-  // Simulate API delay
-  await new Promise(resolve => setTimeout(resolve, 500));
-
-  // TODO: GET /api/users/profile
-  // Fetch from database
-  // Return profile data
-
-  const stored = localStorage.getItem('userProfile');
-  if (stored) {
-    return JSON.parse(stored);
-  }
-
-  // Return default profile
-  return {
-    name: '',
-    email: '',
-    phone: '',
-    address: '',
-    profilePicture: null,
-  };
-}
-
-/**
- * Delete user account
- * @returns {Promise<void>}
- */
-export async function deleteUserAccount() {
-  // Simulate API delay
-  await new Promise(resolve => setTimeout(resolve, 1000));
-
-  // TODO: DELETE /api/users/account
-  // Verify user authentication
-  // Delete all user data
-  // Return confirmation
-
-  // Clear all local data
-  localStorage.clear();
-}

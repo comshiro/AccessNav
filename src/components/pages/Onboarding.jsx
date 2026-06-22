@@ -70,32 +70,38 @@ export default function Onboarding() {
   ];
 
   const handleNext = async () => {
+    console.info('[Onboarding] Next clicked', { step: currentStep, type: steps[currentStep].type });
     if (currentStep < steps.length - 1) {
       setCurrentStep(currentStep + 1);
     } else {
       // Save preferences before navigating
       try {
         await saveUserPreferences(preferences);
-        navigate('/emergency-setup');
+        console.info('[Onboarding] Preferences saved, navigating to dashboard');
+        navigate('/dashboard');
       } catch (error) {
         console.error('Error saving preferences:', error);
+        console.info('[Onboarding] Save failed, navigating anyway', { message: error?.message });
         // Navigate anyway, preferences can be updated later
-        navigate('/emergency-setup');
+        navigate('/dashboard');
       }
     }
   };
 
   const handleSkip = async () => {
+    console.info('[Onboarding] Skip clicked at step', currentStep);
     // Save whatever preferences were selected
     try {
       await saveUserPreferences(preferences);
     } catch (error) {
       console.error('Error saving preferences:', error);
+      console.info('[Onboarding] Skip-save failed', { message: error?.message });
     }
-    navigate('/emergency-setup');
+    navigate('/dashboard');
   };
 
   const handleToggle = (category, field) => {
+    console.info('[Onboarding] Toggle preference', { category: category || 'root', field });
     if (category) {
       setPreferences(prev => ({
         ...prev,
@@ -105,10 +111,14 @@ export default function Onboarding() {
         }
       }));
     } else {
-      setPreferences(prev => ({
-        ...prev,
-        [field]: !prev[field]
-      }));
+      setPreferences(prev => {
+        const next = { ...prev, [field]: !prev[field] };
+        // Live-preview dyslexia font during onboarding
+        if (field === 'dyslexia') {
+          document.body.classList.toggle('dyslexia-mode', next.dyslexia);
+        }
+        return next;
+      });
     }
   };
 
@@ -118,18 +128,20 @@ export default function Onboarding() {
     switch (step.type) {
       case 'visual-basic':
         return (
-          <div className="preferences-grid">
+          <div className="preferences-grid" role="group" aria-labelledby="step-heading">
             <label className="preference-card">
               <input
                 type="checkbox"
+                aria-labelledby="lbl-colorblind"
+                aria-describedby="desc-colorblind"
                 checked={preferences.colorBlind}
                 onChange={() => handleToggle(null, 'colorBlind')}
               />
               <div className="preference-content">
-                <span className="preference-icon">🎨</span>
+                <span className="preference-icon" aria-hidden="true">🎨</span>
                 <div>
-                  <h3>Color Blind Mode</h3>
-                  <p>High contrast colors and patterns</p>
+                  <h3 id="lbl-colorblind">Color Blind Mode</h3>
+                  <p id="desc-colorblind">High contrast colors and patterns</p>
                 </div>
               </div>
             </label>
@@ -137,14 +149,16 @@ export default function Onboarding() {
             <label className="preference-card">
               <input
                 type="checkbox"
+                aria-labelledby="lbl-dyslexia"
+                aria-describedby="desc-dyslexia"
                 checked={preferences.dyslexia}
                 onChange={() => handleToggle(null, 'dyslexia')}
               />
               <div className="preference-content">
-                <span className="preference-icon">📖</span>
+                <span className="preference-icon" aria-hidden="true">📖</span>
                 <div>
-                  <h3>Dyslexia Support</h3>
-                  <p>Dyslexia-friendly fonts and spacing</p>
+                  <h3 id="lbl-dyslexia">Dyslexia Support</h3>
+                  <p id="desc-dyslexia">Dyslexia-friendly fonts and spacing</p>
                 </div>
               </div>
             </label>
@@ -153,64 +167,41 @@ export default function Onboarding() {
 
       case 'mobility':
         return (
-          <div className="preferences-grid">
+          <div className="preferences-grid" role="group" aria-labelledby="step-heading">
             <label className="preference-card">
-              <input
-                type="checkbox"
+              <input type="checkbox" aria-labelledby="lbl-wheelchair" aria-describedby="desc-wheelchair"
                 checked={preferences.mobility.wheelchairAccessible}
-                onChange={() => handleToggle('mobility', 'wheelchairAccessible')}
-              />
+                onChange={() => handleToggle('mobility', 'wheelchairAccessible')} />
               <div className="preference-content">
-                <span className="preference-icon">♿</span>
-                <div>
-                  <h3>Wheelchair Accessible</h3>
-                  <p>Routes with wheelchair access</p>
-                </div>
+                <span className="preference-icon" aria-hidden="true">♿</span>
+                <div><h3 id="lbl-wheelchair">Wheelchair Accessible</h3><p id="desc-wheelchair">Routes with wheelchair access</p></div>
               </div>
             </label>
-
             <label className="preference-card">
-              <input
-                type="checkbox"
+              <input type="checkbox" aria-labelledby="lbl-stairs" aria-describedby="desc-stairs"
                 checked={preferences.mobility.avoidStairs}
-                onChange={() => handleToggle('mobility', 'avoidStairs')}
-              />
+                onChange={() => handleToggle('mobility', 'avoidStairs')} />
               <div className="preference-content">
-                <span className="preference-icon">🚫</span>
-                <div>
-                  <h3>Avoid Stairs</h3>
-                  <p>No stairs in route planning</p>
-                </div>
+                <span className="preference-icon" aria-hidden="true">🚫</span>
+                <div><h3 id="lbl-stairs">Avoid Stairs</h3><p id="desc-stairs">No stairs in route planning</p></div>
               </div>
             </label>
-
             <label className="preference-card">
-              <input
-                type="checkbox"
+              <input type="checkbox" aria-labelledby="lbl-ramps" aria-describedby="desc-ramps"
                 checked={preferences.mobility.needsRamps}
-                onChange={() => handleToggle('mobility', 'needsRamps')}
-              />
+                onChange={() => handleToggle('mobility', 'needsRamps')} />
               <div className="preference-content">
-                <span className="preference-icon">📐</span>
-                <div>
-                  <h3>Prefer Ramps</h3>
-                  <p>Routes with ramps available</p>
-                </div>
+                <span className="preference-icon" aria-hidden="true">📐</span>
+                <div><h3 id="lbl-ramps">Prefer Ramps</h3><p id="desc-ramps">Routes with ramps available</p></div>
               </div>
             </label>
-
             <label className="preference-card">
-              <input
-                type="checkbox"
+              <input type="checkbox" aria-labelledby="lbl-elevators" aria-describedby="desc-elevators"
                 checked={preferences.mobility.needsElevators}
-                onChange={() => handleToggle('mobility', 'needsElevators')}
-              />
+                onChange={() => handleToggle('mobility', 'needsElevators')} />
               <div className="preference-content">
-                <span className="preference-icon">🛗</span>
-                <div>
-                  <h3>Need Elevators</h3>
-                  <p>Routes with elevator access</p>
-                </div>
+                <span className="preference-icon" aria-hidden="true">🛗</span>
+                <div><h3 id="lbl-elevators">Need Elevators</h3><p id="desc-elevators">Routes with elevator access</p></div>
               </div>
             </label>
           </div>
@@ -218,49 +209,32 @@ export default function Onboarding() {
 
       case 'vision':
         return (
-          <div className="preferences-grid">
+          <div className="preferences-grid" role="group" aria-labelledby="step-heading">
             <label className="preference-card">
-              <input
-                type="checkbox"
+              <input type="checkbox" aria-labelledby="lbl-audio" aria-describedby="desc-audio"
                 checked={preferences.vision.audioDescriptions}
-                onChange={() => handleToggle('vision', 'audioDescriptions')}
-              />
+                onChange={() => handleToggle('vision', 'audioDescriptions')} />
               <div className="preference-content">
-                <span className="preference-icon">🔊</span>
-                <div>
-                  <h3>Audio Descriptions</h3>
-                  <p>Spoken directions and alerts</p>
-                </div>
+                <span className="preference-icon" aria-hidden="true">🔊</span>
+                <div><h3 id="lbl-audio">Audio Descriptions</h3><p id="desc-audio">Spoken directions and alerts</p></div>
               </div>
             </label>
-
             <label className="preference-card">
-              <input
-                type="checkbox"
+              <input type="checkbox" aria-labelledby="lbl-contrast" aria-describedby="desc-contrast"
                 checked={preferences.vision.highContrast}
-                onChange={() => handleToggle('vision', 'highContrast')}
-              />
+                onChange={() => handleToggle('vision', 'highContrast')} />
               <div className="preference-content">
-                <span className="preference-icon">◐</span>
-                <div>
-                  <h3>High Contrast Mode</h3>
-                  <p>Enhanced visual contrast</p>
-                </div>
+                <span className="preference-icon" aria-hidden="true">◐</span>
+                <div><h3 id="lbl-contrast">High Contrast Mode</h3><p id="desc-contrast">Enhanced visual contrast</p></div>
               </div>
             </label>
-
             <label className="preference-card">
-              <input
-                type="checkbox"
+              <input type="checkbox" aria-labelledby="lbl-sr" aria-describedby="desc-sr"
                 checked={preferences.vision.screenReader}
-                onChange={() => handleToggle('vision', 'screenReader')}
-              />
+                onChange={() => handleToggle('vision', 'screenReader')} />
               <div className="preference-content">
-                <span className="preference-icon">👁️</span>
-                <div>
-                  <h3>Screen Reader Optimized</h3>
-                  <p>Enhanced screen reader support</p>
-                </div>
+                <span className="preference-icon" aria-hidden="true">👁️</span>
+                <div><h3 id="lbl-sr">Screen Reader Optimized</h3><p id="desc-sr">Enhanced screen reader support</p></div>
               </div>
             </label>
           </div>
@@ -268,34 +242,23 @@ export default function Onboarding() {
 
       case 'cognitive':
         return (
-          <div className="preferences-grid">
+          <div className="preferences-grid" role="group" aria-labelledby="step-heading">
             <label className="preference-card">
-              <input
-                type="checkbox"
+              <input type="checkbox" aria-labelledby="lbl-simple" aria-describedby="desc-simple"
                 checked={preferences.cognitive.simplifiedNavigation}
-                onChange={() => handleToggle('cognitive', 'simplifiedNavigation')}
-              />
+                onChange={() => handleToggle('cognitive', 'simplifiedNavigation')} />
               <div className="preference-content">
-                <span className="preference-icon">🧩</span>
-                <div>
-                  <h3>Simplified Navigation</h3>
-                  <p>Clearer, simpler directions</p>
-                </div>
+                <span className="preference-icon" aria-hidden="true">🧩</span>
+                <div><h3 id="lbl-simple">Simplified Navigation</h3><p id="desc-simple">Clearer, simpler directions</p></div>
               </div>
             </label>
-
             <label className="preference-card">
-              <input
-                type="checkbox"
+              <input type="checkbox" aria-labelledby="lbl-motion" aria-describedby="desc-motion"
                 checked={preferences.cognitive.reducedMotion}
-                onChange={() => handleToggle('cognitive', 'reducedMotion')}
-              />
+                onChange={() => handleToggle('cognitive', 'reducedMotion')} />
               <div className="preference-content">
-                <span className="preference-icon">⏸️</span>
-                <div>
-                  <h3>Reduced Motion</h3>
-                  <p>Minimize animations and transitions</p>
-                </div>
+                <span className="preference-icon" aria-hidden="true">⏸️</span>
+                <div><h3 id="lbl-motion">Reduced Motion</h3><p id="desc-motion">Minimize animations and transitions</p></div>
               </div>
             </label>
           </div>
@@ -303,19 +266,14 @@ export default function Onboarding() {
 
       case 'hearing':
         return (
-          <div className="preferences-grid">
+          <div className="preferences-grid" role="group" aria-labelledby="step-heading">
             <label className="preference-card">
-              <input
-                type="checkbox"
+              <input type="checkbox" aria-labelledby="lbl-visual-alerts" aria-describedby="desc-visual-alerts"
                 checked={preferences.hearing.visualAlerts}
-                onChange={() => handleToggle('hearing', 'visualAlerts')}
-              />
+                onChange={() => handleToggle('hearing', 'visualAlerts')} />
               <div className="preference-content">
-                <span className="preference-icon">💡</span>
-                <div>
-                  <h3>Visual Alerts</h3>
-                  <p>Visual notifications for audio cues</p>
-                </div>
+                <span className="preference-icon" aria-hidden="true">💡</span>
+                <div><h3 id="lbl-visual-alerts">Visual Alerts</h3><p id="desc-visual-alerts">Visual notifications for audio cues</p></div>
               </div>
             </label>
           </div>
@@ -323,64 +281,41 @@ export default function Onboarding() {
 
       case 'transport':
         return (
-          <div className="preferences-grid">
+          <div className="preferences-grid" role="group" aria-labelledby="step-heading">
             <label className="preference-card">
-              <input
-                type="checkbox"
+              <input type="checkbox" aria-labelledby="lbl-transit" aria-describedby="desc-transit"
                 checked={preferences.transport.publicTransport}
-                onChange={() => handleToggle('transport', 'publicTransport')}
-              />
+                onChange={() => handleToggle('transport', 'publicTransport')} />
               <div className="preference-content">
-                <span className="preference-icon">🚇</span>
-                <div>
-                  <h3>Public Transport</h3>
-                  <p>Prefer buses, trains, trams</p>
-                </div>
+                <span className="preference-icon" aria-hidden="true">🚇</span>
+                <div><h3 id="lbl-transit">Public Transport</h3><p id="desc-transit">Prefer buses, trains, trams</p></div>
               </div>
             </label>
-
             <label className="preference-card">
-              <input
-                type="checkbox"
+              <input type="checkbox" aria-labelledby="lbl-walking" aria-describedby="desc-walking"
                 checked={preferences.transport.walking}
-                onChange={() => handleToggle('transport', 'walking')}
-              />
+                onChange={() => handleToggle('transport', 'walking')} />
               <div className="preference-content">
-                <span className="preference-icon">🚶</span>
-                <div>
-                  <h3>Walking</h3>
-                  <p>Accessible walking routes</p>
-                </div>
+                <span className="preference-icon" aria-hidden="true">🚶</span>
+                <div><h3 id="lbl-walking">Walking</h3><p id="desc-walking">Accessible walking routes</p></div>
               </div>
             </label>
-
             <label className="preference-card">
-              <input
-                type="checkbox"
+              <input type="checkbox" aria-labelledby="lbl-wc-transit" aria-describedby="desc-wc-transit"
                 checked={preferences.transport.wheelchair}
-                onChange={() => handleToggle('transport', 'wheelchair')}
-              />
+                onChange={() => handleToggle('transport', 'wheelchair')} />
               <div className="preference-content">
-                <span className="preference-icon">♿</span>
-                <div>
-                  <h3>Wheelchair</h3>
-                  <p>Wheelchair-accessible transit</p>
-                </div>
+                <span className="preference-icon" aria-hidden="true">♿</span>
+                <div><h3 id="lbl-wc-transit">Wheelchair</h3><p id="desc-wc-transit">Wheelchair-accessible transit</p></div>
               </div>
             </label>
-
             <label className="preference-card">
-              <input
-                type="checkbox"
+              <input type="checkbox" aria-labelledby="lbl-cycling" aria-describedby="desc-cycling"
                 checked={preferences.transport.cycling}
-                onChange={() => handleToggle('transport', 'cycling')}
-              />
+                onChange={() => handleToggle('transport', 'cycling')} />
               <div className="preference-content">
-                <span className="preference-icon">🚲</span>
-                <div>
-                  <h3>Cycling</h3>
-                  <p>Bike-friendly accessible routes</p>
-                </div>
+                <span className="preference-icon" aria-hidden="true">🚲</span>
+                <div><h3 id="lbl-cycling">Cycling</h3><p id="desc-cycling">Bike-friendly accessible routes</p></div>
               </div>
             </label>
           </div>
@@ -401,7 +336,7 @@ export default function Onboarding() {
           <p>{steps[currentStep].subtitle}</p>
         </div>
 
-        <div className="progress-bar">
+        <div className="progress-bar" role="progressbar" aria-valuenow={currentStep + 1} aria-valuemin={1} aria-valuemax={steps.length} aria-label="Onboarding progress">
           <div className="progress-fill" style={{ width: `${progress}%` }} />
           <span className="progress-text" aria-live="polite">
             Step {currentStep + 1} of {steps.length}
@@ -409,7 +344,8 @@ export default function Onboarding() {
         </div>
 
         <div className="step-content">
-          <h2>{steps[currentStep].title}</h2>
+          <h2 id="step-heading">{steps[currentStep].title}</h2>
+          <div aria-live="polite" aria-atomic="true" className="sr-only">{steps[currentStep].title}: {steps[currentStep].subtitle}</div>
           {renderStepContent()}
         </div>
 

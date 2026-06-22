@@ -1,10 +1,10 @@
 /**
  * Accessibility Service
- * Handles fetching accessibility data from various sources
- * TODO: Replace mock data with actual API calls (Overpass API, backend, etc.)
+ * Handles destination search and route planning using live APIs (Nominatim,
+ * Overpass, backend route endpoint), plus temporary mock marker data.
  */
 
-const API_BASE_URL = import.meta.env?.VITE_ML_API_URL || 'http://127.0.0.1:8001/api/v1';
+const API_BASE_URL = import.meta.env?.VITE_ML_API_URL || 'http://127.0.0.1:8001/api';
 const OVERPASS_URL = import.meta.env?.VITE_OVERPASS_URL || 'https://overpass-api.de/api/interpreter';
 const NOMINATIM_URL = import.meta.env?.VITE_NOMINATIM_URL || 'https://nominatim.openstreetmap.org/search';
 
@@ -253,7 +253,7 @@ async function buildRoutingGraph(start, end, preferences = {}) {
   }
 }
 
-async function fetchOSRMRoute(start, end) {
+async function fetchOSRMRoute(start, end, reason = 'unavailable') {
   const url = `https://router.project-osrm.org/route/v1/foot/${start[1]},${start[0]};${end[1]},${end[0]}?geometries=geojson&steps=false&overview=full`;
   const response = await fetch(url);
   if (!response.ok) {
@@ -271,7 +271,7 @@ async function fetchOSRMRoute(start, end) {
     distance: Number((route.distance / 1000).toFixed(2)),
     duration: Math.max(1, Math.round(route.duration / 60)),
     accessibilityScore: null,
-    warnings: ['Route calculated via OpenStreetMap routing. Accessibility analysis is unavailable while the local ML service is offline.'],
+    warnings: [`Route calculated via OpenStreetMap routing. Accessibility analysis is unavailable (${reason}).`],
     excludedSegments: [],
     analyzedSegments: [],
     waypoints: [],
@@ -431,8 +431,9 @@ export async function fetchAccessibleRoute(start, end, preferences = {}) {
     };
   } catch (mlError) {
     // ML backend unavailable — fall back to OSRM for basic routing
-    console.warn('ML route service unavailable, falling back to OSRM:', mlError.name === 'AbortError' ? 'request timed out' : mlError.message);
-    return await fetchOSRMRoute(start, end);
+    const reason = mlError.name === 'AbortError' ? 'request timed out' : mlError.message;
+    console.warn('ML route service unavailable, falling back to OSRM:', reason);
+    return await fetchOSRMRoute(start, end, reason);
   }
 }
 
@@ -465,37 +466,4 @@ export async function searchDestinations(query) {
     description: result.display_name,
     coordinates: [Number(result.lat), Number(result.lon)],
   }));
-}
-
-/**
- * Submit accessibility review for a location
- * @param {Object} review - Review data
- * @returns {Promise<Object>} Submitted review with ID
- */
-export async function submitAccessibilityReview(review) {
-  // TODO: POST to backend API
-  await new Promise(resolve => setTimeout(resolve, 1000));
-
-  return {
-    id: `review-${Date.now()}`,
-    ...review,
-    timestamp: new Date().toISOString(),
-  };
-}
-
-/**
- * Report accessibility issue
- * @param {Object} issue - Issue details
- * @returns {Promise<Object>} Submitted issue with ID
- */
-export async function reportAccessibilityIssue(issue) {
-  // TODO: POST to backend API
-  await new Promise(resolve => setTimeout(resolve, 1000));
-
-  return {
-    id: `issue-${Date.now()}`,
-    ...issue,
-    status: 'pending',
-    timestamp: new Date().toISOString(),
-  };
 }

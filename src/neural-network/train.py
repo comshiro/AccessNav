@@ -21,11 +21,13 @@ def parse_args():
     ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--lr", type=float, default=0.001)
     ap.add_argument("--device", type=str, default="cuda:0")
-    ap.add_argument("--save_dir", type=str, default="experiments/unified_v1")
+    ap.add_argument("--save_dir", type=str, default="experiments/unified_v2")
     ap.add_argument("--log-every", type=int, default=0,
                     help="Print batch loss every N iterations; 0 disables batch-level logs")
     ap.add_argument("--debug", type=int, default=0)
     ap.add_argument("--resume", type=str, default="", help="Path to checkpoint to resume from")
+    ap.add_argument("--workers", type=int, default=10,
+                    help="DataLoader worker processes (0=single-process, safest on Windows)")
     return ap.parse_args()
 
 def load_cfg(path):
@@ -51,15 +53,16 @@ def main():
     train_ds = YoloDetSegDataset(args.data_root, split="train", img_size=args.imgsz, augment=True)
     train_loader = DataLoader(
         train_ds, batch_size=args.batch, shuffle=True,
-        num_workers=2,       # parallel data loading
-        pin_memory=True,     # faster CPU→GPU transfers
+        num_workers=args.workers,
+        pin_memory=(args.workers > 0),  # only useful with worker processes
+        persistent_workers=(args.workers > 0),
         collate_fn=collate_fn,
     )
     
     # Loss with rebalanced weights
-    # Class weights inversely proportional to frequency:
-    # sidewalk=5.5% → 6.4x, obstacle=35.4% → 1.0x, curb_ramp=29.2% → 1.2x, surface_defect=29.9% → 1.2x
-    class_weights = [6.4, 1.0, 1.2, 1.2]
+    # Class weights inversely proportional to frequency (clean dataset, validator sources removed):
+    # sidewalk=6.7% → 3.73x, obstacle=35.0% → 0.71x, curb_ramp=33.2% → 0.75x, surface_defect=25.1% → 1.00x
+    class_weights = [3.73, 0.71, 0.75, 1.00]
     loss_fn = DetectionSegLoss(num_classes=num_classes, box_weight=2.5, cls_weight=0.5, mask_weight=1.0,
                                img_size=args.imgsz, class_weights=class_weights)
     
@@ -95,10 +98,19 @@ def main():
     else:
         model.to(device)
 
-    # Create scheduler AFTER resume so T_max covers remaining epochs and LR is correct
-    from torch.optim.lr_scheduler import CosineAnnealingLR
+    # Create scheduler AFTER resume so T_max covers remaining epochs and LR is correct.
+    # Fresh runs: 5-epoch linear warmup then cosine decay (prevents early instability).
+    # Resumed runs: skip warmup, go straight to cosine over remaining epochs.
+    from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, SequentialLR
     remaining = args.epochs - start_epoch
-    scheduler = CosineAnnealingLR(optimizer, T_max=max(remaining, 1), eta_min=args.lr * 0.1)
+    warmup_epochs = 5 if not args.resume else 0
+    cosine_epochs = max(remaining - warmup_epochs, 1)
+    if warmup_epochs > 0:
+        warmup = LinearLR(optimizer, start_factor=0.1, end_factor=1.0, total_iters=warmup_epochs)
+        cosine = CosineAnnealingLR(optimizer, T_max=cosine_epochs, eta_min=args.lr * 0.1)
+        scheduler = SequentialLR(optimizer, schedulers=[warmup, cosine], milestones=[warmup_epochs])
+    else:
+        scheduler = CosineAnnealingLR(optimizer, T_max=cosine_epochs, eta_min=args.lr * 0.1)
 
     save_dir = Path(args.save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
@@ -112,6 +124,8 @@ def main():
         model.train()
         
         for it, (images, batch_boxes, batch_classes, paths) in enumerate(train_loader):
+            if images is None:
+                continue  # entire batch was skipped due to OOM/corrupt reads
             images = images.to(device)
             
             # Debug: print device info on first batch of first epoch

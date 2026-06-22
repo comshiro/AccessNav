@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import MapView from '../MapView';
-import { fetchNearbyAccessibilityMarkers, fetchAccessibleRoute, searchDestinations } from '../../services/accessibilityService';
+import { fetchAccessibleRoute, searchDestinations } from '../../services/accessibilityService';
 import './Map.css';
 
 const routePreferenceOptions = [
@@ -10,7 +10,7 @@ const routePreferenceOptions = [
   { id: 'stepFreeOnly', label: 'Step-free only' },
 ];
 
-const placeholderFilters = [
+const featureFilters = [
   { id: 'wheelchair', icon: '♿', label: 'Wheelchair routes' },
   { id: 'elevators', icon: '🛗', label: 'Elevators' },
   { id: 'restrooms', icon: '🚻', label: 'Restrooms' },
@@ -20,6 +20,10 @@ const placeholderFilters = [
 ];
 
 export default function Map() {
+  const log = (...args) => {
+    console.info('[Map]', ...args);
+  };
+
   const [activeFilters, setActiveFilters] = useState({
     wheelchair: false,
     elevators: false,
@@ -38,8 +42,6 @@ export default function Map() {
   const [isSearchingStart, setIsSearchingStart] = useState(false);
   const [startStatus, setStartStatus] = useState('Search for a start point, use browser location, or click the map to pick one.');
   const [mapCenter, setMapCenter] = useState([48.0, 20.0]); // Central Europe default — updated once start is set
-  const [markers, setMarkers] = useState([]);
-  const [isLoading, setIsLoading] = useState(false);
   const [selectedDestinationId, setSelectedDestinationId] = useState(null);
   const [selectedDestination, setSelectedDestination] = useState(null);
   const [destinationQuery, setDestinationQuery] = useState('');
@@ -54,6 +56,7 @@ export default function Map() {
   });
   const [routeResult, setRouteResult] = useState(null);
   const [routeLoading, setRouteLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
   const [routeMessage, setRouteMessage] = useState('Choose a destination to generate an accessible route.');
 
   const startPoint = userLocation || mapCenter;
@@ -72,7 +75,6 @@ export default function Map() {
     setMapCenter(location);
     setLocationStatus(statusMessage);
     setStartStatus(statusMessage);
-    loadMarkers(location, activeFilters);
   };
 
   const applyManualStart = (location, statusMessage) => {
@@ -82,15 +84,16 @@ export default function Map() {
     setLocationStatus(statusMessage);
     setStartStatus(statusMessage);
     setIsPickingStartOnMap(false);
-    loadMarkers(location, activeFilters);
   };
 
   // Request user location on mount
   useEffect(() => {
+    log('mount', { initialCenter: mapCenter });
     if ('geolocation' in navigator) {
       setLocationStatus('Requesting high-accuracy location...');
       navigator.geolocation.getCurrentPosition(
         (position) => {
+          log('geolocation success', { accuracy: position.coords.accuracy });
           const location = [position.coords.latitude, position.coords.longitude];
           applyUserLocation(
             location,
@@ -100,6 +103,7 @@ export default function Map() {
         },
         (error) => {
           console.error('Error getting location:', error);
+          log('geolocation error', { code: error?.code, message: error?.message });
           setLocationAccuracy(null);
           setLocationStatus('GPS location unavailable. Use the search box or click the map to set your start point.');
           setStartStatus('GPS location unavailable. Use the search box or click the map to set your start point.');
@@ -107,31 +111,13 @@ export default function Map() {
         locationOptions
       );
     } else {
+      log('geolocation unavailable in browser');
       setLocationStatus('This browser does not support geolocation, so the planner is using the map center.');
-      loadMarkers(mapCenter, activeFilters);
     }
   }, []);
 
-  // Reload markers when filters change
-  useEffect(() => {
-    if (userLocation || mapCenter) {
-      loadMarkers(userLocation || mapCenter, activeFilters);
-    }
-  }, [activeFilters]);
-
-  const loadMarkers = async (location, filters) => {
-    setIsLoading(true);
-    try {
-      const data = await fetchNearbyAccessibilityMarkers(location, filters);
-      setMarkers(data);
-    } catch (error) {
-      console.error('Error loading markers:', error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   const toggleFilter = (filterName) => {
+    log('toggle filter', { filterName, nextValue: !activeFilters[filterName] });
     setActiveFilters(prev => ({
       ...prev,
       [filterName]: !prev[filterName]
@@ -148,6 +134,7 @@ export default function Map() {
   };
 
   const toggleRoutePreference = (preferenceId) => {
+    log('toggle route preference', { preferenceId, nextValue: !routePreferences[preferenceId] });
     setRoutePreferences((previous) => ({
       ...previous,
       [preferenceId]: !previous[preferenceId],
@@ -156,15 +143,23 @@ export default function Map() {
 
   const planRoute = async () => {
     if (!selectedDestination) {
+      log('plan route blocked: no destination selected');
       setRouteMessage('Please choose a destination before planning a route.');
       return;
     }
 
+    log('plan route start', { startPoint, destination: selectedDestination, routePreferences });
     setRouteLoading(true);
     setRouteMessage('Calculating accessible route...');
 
     try {
       const route = await fetchAccessibleRoute(startPoint, selectedDestination.coordinates, routePreferences);
+      log('plan route success', {
+        distance: route?.distance,
+        duration: route?.duration,
+        warnings: route?.warnings?.length || 0,
+        analyzedSegments: route?.analyzedSegments?.length || 0,
+      });
       setRouteResult({
         ...route,
         destination: selectedDestination,
@@ -173,6 +168,7 @@ export default function Map() {
       setRouteMessage(`Accessible route ready for ${selectedDestination.label}.`);
     } catch (error) {
       console.error('Error planning route:', error);
+      log('plan route error', { message: error?.message });
       setRouteResult(null);
       setRouteMessage('Unable to calculate the route right now. Try again in a moment.');
     } finally {
@@ -181,12 +177,14 @@ export default function Map() {
   };
 
   const handleUseMyLocation = () => {
+    log('use my location requested');
     if ('geolocation' in navigator) {
       setIsPickingStartOnMap(false);
       setLocationStatus('Refreshing your location with high-accuracy mode...');
       setStartStatus('Refreshing your location with high-accuracy mode...');
       navigator.geolocation.getCurrentPosition(
         (position) => {
+          log('refresh geolocation success', { accuracy: position.coords.accuracy });
           const location = [position.coords.latitude, position.coords.longitude];
           applyUserLocation(
             location,
@@ -196,6 +194,7 @@ export default function Map() {
           setRouteMessage('Current location updated for route planning.');
         },
         () => {
+          log('refresh geolocation failed');
           setLocationAccuracy(null);
           setLocationStatus('Location access is not available. The planner will keep using the map center.');
           setRouteMessage('Location access is not available. Use the map center or try again.');
@@ -210,16 +209,20 @@ export default function Map() {
     const trimmedQuery = startQuery.trim();
 
     if (trimmedQuery.length < 3) {
+      log('start search blocked: query too short', { length: trimmedQuery.length });
       setStartSearchResults([]);
       setStartStatus('Enter at least 3 characters to search for a start point.');
       return;
     }
 
     setIsSearchingStart(true);
+    setIsLoading(true);
     setStartStatus('Searching for a start point...');
+    log('start search begin', { query: trimmedQuery });
 
     try {
       const results = await searchDestinations(trimmedQuery);
+      log('start search success', { results: results.length });
       setStartSearchResults(results);
       setStartStatus(
         results.length > 0
@@ -228,19 +231,23 @@ export default function Map() {
       );
     } catch (error) {
       console.error('Error searching start points:', error);
+      log('start search error', { message: error?.message });
       setStartSearchResults([]);
       setStartStatus('Start-point search is unavailable right now. You can still click the map or use browser location.');
     } finally {
       setIsSearchingStart(false);
+      setIsLoading(false);
     }
   };
 
   const handleStartSearchSelect = (location) => {
+    log('start selected from search', { id: location.id, label: location.label });
     applyManualStart(location.coordinates, `Manual start point set to ${location.label}.`);
     setRouteMessage(`Starting point set to ${location.label}.`);
   };
 
   const handleMapStartPick = () => {
+    log('toggle map start picking', { nextValue: !isPickingStartOnMap });
     setIsPickingStartOnMap((previous) => !previous);
     setStartStatus((previous) => (
       previous === 'Click the map to set a manual start point.'
@@ -251,9 +258,11 @@ export default function Map() {
 
   const handleMapClick = (latlng) => {
     if (!isPickingStartOnMap) {
+      log('map click ignored because start picking is off');
       return;
     }
 
+    log('map click used for start point', { lat: latlng.lat, lng: latlng.lng });
     const location = [latlng.lat, latlng.lng];
     applyManualStart(location, `Manual start point set from the map at ${latlng.lat.toFixed(4)}, ${latlng.lng.toFixed(4)}.`);
     setRouteMessage('Starting point updated from the map.');
@@ -264,16 +273,20 @@ export default function Map() {
     const trimmedQuery = destinationQuery.trim();
 
     if (trimmedQuery.length < 3) {
+      log('destination search blocked: query too short', { length: trimmedQuery.length });
       setSearchResults([]);
       setDestinationStatus('Enter at least 3 characters to search for a destination.');
       return;
     }
 
     setIsSearching(true);
+    setIsLoading(true);
     setDestinationStatus('Searching for destinations...');
+    log('destination search begin', { query: trimmedQuery });
 
     try {
       const results = await searchDestinations(trimmedQuery);
+      log('destination search success', { results: results.length });
       setSearchResults(results);
       setDestinationStatus(
         results.length > 0
@@ -282,14 +295,17 @@ export default function Map() {
       );
     } catch (error) {
       console.error('Error searching destinations:', error);
+      log('destination search error', { message: error?.message });
       setSearchResults([]);
       setDestinationStatus('Destination search is unavailable right now. You can still use the preset destinations.');
     } finally {
       setIsSearching(false);
+      setIsLoading(false);
     }
   };
 
   const handleSearchDestinationSelect = (destination) => {
+    log('destination selected', { id: destination.id, label: destination.label });
     setSelectedDestinationId(destination.id);
     setSelectedDestination(destination);
     // Don't re-center the map on the destination — keep showing the start area
@@ -305,7 +321,7 @@ export default function Map() {
     <div className="map-page">
       <div className="map-header">
         <h1>Accessible Routes</h1>
-        <p>Use this page to test the working route planner. Other map controls below are labeled as placeholders when they are not fully wired yet.</p>
+        <p>Use this page to search, plan, and preview accessible routes with adjustable route preferences and feature filters.</p>
       </div>
 
       <div className="map-workbench">
@@ -350,19 +366,20 @@ export default function Map() {
             <p className="destination-status" aria-live="polite">{startStatus}</p>
 
             {startSearchResults.length > 0 && (
-              <div className="search-results" role="list" aria-label="Start point search results">
+              <ul className="search-results" aria-label="Start point search results">
                 {startSearchResults.map((location) => (
-                  <button
-                    key={location.id}
-                    type="button"
-                    className="destination-card search-result"
-                    onClick={() => handleStartSearchSelect(location)}
-                  >
-                    <strong>{location.label}</strong>
-                    <span>{location.description}</span>
-                  </button>
+                  <li key={location.id}>
+                    <button
+                      type="button"
+                      className="destination-card search-result"
+                      onClick={() => handleStartSearchSelect(location)}
+                    >
+                      <strong>{location.label}</strong>
+                      <span>{location.description}</span>
+                    </button>
+                  </li>
                 ))}
-              </div>
+              </ul>
             )}
           </section>
 
@@ -389,23 +406,24 @@ export default function Map() {
             <p className="destination-status" aria-live="polite">{destinationStatus}</p>
 
             {searchResults.length > 0 && (
-              <div className="search-results" role="list" aria-label="Search results">
+              <ul className="search-results" aria-label="Search results">
                 {searchResults.map((destination) => {
                   const isSelected = destination.id === selectedDestinationId;
                   return (
-                    <button
-                      key={destination.id}
-                      type="button"
-                      className={`destination-card search-result ${isSelected ? 'selected' : ''}`}
-                      onClick={() => handleSearchDestinationSelect(destination)}
-                      aria-pressed={isSelected}
-                    >
-                      <strong>{destination.label}</strong>
-                      <span>{destination.description}</span>
-                    </button>
+                    <li key={destination.id}>
+                      <button
+                        type="button"
+                        className={`destination-card search-result ${isSelected ? 'selected' : ''}`}
+                        onClick={() => handleSearchDestinationSelect(destination)}
+                        aria-pressed={isSelected}
+                      >
+                        <strong>{destination.label}</strong>
+                        <span>{destination.description}</span>
+                      </button>
+                    </li>
                   );
                 })}
-              </div>
+              </ul>
             )}
 
 
@@ -467,7 +485,11 @@ export default function Map() {
                 </div>
                 <div>
                   <span>Accessibility</span>
-                  <strong>{routeResult.accessibilityScore != null ? `${routeResult.accessibilityScore}/5` : 'N/A'}</strong>
+                  <strong>
+                    {routeResult.accessibilityScore != null
+                      ? `${routeResult.accessibilityScore}/5`
+                      : 'Not analysed'}
+                  </strong>
                 </div>
               </div>
 
@@ -488,22 +510,24 @@ export default function Map() {
         </aside>
 
         <div className="map-stack">
-          <div className="filter-bar" aria-label="Feature status">
+          <div className="filter-bar" aria-label="Feature filters">
             <div className="filter-bar-copy">
-              <strong>Working now:</strong> destination selection, preference toggles, route calculation, and route display.
+              <strong>Map filters:</strong> toggle the features you want to focus on while route planning.
             </div>
-            <div className="filter-scroll" role="list" aria-label="Placeholder filters">
-              {placeholderFilters.map((filter) => (
-                <div
+            <div className="filter-scroll" role="list" aria-label="Feature filters">
+              {featureFilters.map((filter) => (
+                <button
                   key={filter.id}
-                  className="filter-placeholder"
+                  type="button"
+                  className={`filter-placeholder ${activeFilters[filter.id] ? 'active' : ''}`}
                   role="listitem"
-                  aria-label={`${filter.label} placeholder`}
+                  aria-pressed={activeFilters[filter.id]}
+                  aria-label={filter.label}
+                  onClick={() => toggleFilter(filter.id)}
                 >
                   <span className="filter-icon" aria-hidden="true">{filter.icon}</span>
                   <span className="filter-label">{filter.label}</span>
-                  <span className="placeholder-tag">Placeholder</span>
-                </div>
+                </button>
               ))}
             </div>
           </div>
@@ -512,7 +536,7 @@ export default function Map() {
             <MapView
               center={mapCenter}
               zoom={userLocation ? 15 : 5}
-              markers={markers}
+              markers={[]}
               filters={activeFilters}
               routeCoordinates={routeResult?.coordinates || []}
               userLocation={userLocation}

@@ -53,7 +53,7 @@
 }
 
 .nav-link:focus {
-  outline: 2px solid #4285F4;
+  outline: 2px solid var(--color-primary);
   outline-offset: 2px;
 }
 

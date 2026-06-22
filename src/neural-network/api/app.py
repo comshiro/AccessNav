@@ -103,6 +103,13 @@ class RouteResponse(BaseModel):
     analyzed_segments: List[RouteSegmentResult] = []
     warnings: List[str] = []
 
+
+class ClientLogRequest(BaseModel):
+    level: str
+    message: str
+    path: Optional[str] = None
+    timestamp: Optional[str] = None
+
 # Global model instance
 model = None
 device = None
@@ -140,6 +147,7 @@ def _resolve_model_path() -> Path:
         return Path(configured)
 
     candidates = [
+        Path(__file__).parent.parent / "experiments" / "unified_v2" / "best.pt",
         Path(__file__).parent.parent / "experiments" / "unified_v1" / "best.pt",
         Path(__file__).parent.parent / "experiments" / "smoke" / "best.pt",
         Path(__file__).parent.parent / "experiments" / "debug_run" / "best.pt",
@@ -258,16 +266,36 @@ def _gsv_sources_for_edge(graph: dict, edge: dict) -> tuple[List[str], List[str]
     return sources, warnings
 
 
-def _decode_detections(preds: dict, img_size: int, orig_h: int, orig_w: int,
+def _encode_mask_for_response(mask: torch.Tensor, max_side: int = 96) -> List[List[float]]:
+    """Downsample and quantize a probability mask for JSON response payloads."""
+    mask_cpu = mask.detach().float().cpu().clamp(0.0, 1.0)
+    height, width = mask_cpu.shape
+    scale = min(1.0, float(max_side) / float(max(height, width)))
+    if scale < 1.0:
+        out_h = max(1, int(round(height * scale)))
+        out_w = max(1, int(round(width * scale)))
+        mask_cpu = torch.nn.functional.interpolate(
+            mask_cpu.unsqueeze(0).unsqueeze(0),
+            size=(out_h, out_w),
+            mode="bilinear",
+            align_corners=False,
+        )[0, 0]
+
+    return [[round(float(value), 3) for value in row] for row in mask_cpu.tolist()]
+
+
+def _decode_detections(preds: dict, proto: Optional[torch.Tensor], img_size: int, orig_h: int, orig_w: int,
                        conf_thresh: float, iou_thresh: float, topk_per_level: int) -> List[Detection]:
     all_boxes = []
     all_scores = []
     all_classes = []
+    all_coeffs = []
 
     for lvl, pred in preds.items():
         stride = STRIDES[lvl]
         box = pred["box"][0]
         cls_logits = pred["cls"][0]
+        coef = pred["coef"][0]
         height, width = box.shape[-2], box.shape[-1]
 
         ys, xs = torch.meshgrid(
@@ -276,12 +304,15 @@ def _decode_detections(preds: dict, img_size: int, orig_h: int, orig_w: int,
             indexing="ij",
         )
         tx, ty, tw, th = box[0], box[1], box[2], box[3]
+        # tx, ty are sigmoid-activated in the head (offset within cell, [0,1])
+        # tw, th are raw logits — apply exp() to decode into stride-space widths/heights
         cx = (xs + tx).float() * stride
         cy = (ys + ty).float() * stride
-        bw = (tw * stride).clamp(min=1e-3)
-        bh = (th * stride).clamp(min=1e-3)
+        bw = (torch.exp(tw) * stride).clamp(min=1e-3, max=img_size * 4)
+        bh = (torch.exp(th) * stride).clamp(min=1e-3, max=img_size * 4)
 
         cls_scores = torch.sigmoid(cls_logits).view(len(class_names), -1).transpose(0, 1)
+        coef_cells = coef.permute(1, 2, 0).reshape(-1, coef.shape[0])
         scores, cls_ids = torch.max(cls_scores, dim=1)
         keep = scores >= conf_thresh
         if keep.sum() == 0:
@@ -293,6 +324,7 @@ def _decode_detections(preds: dict, img_size: int, orig_h: int, orig_w: int,
         bh = bh.reshape(-1)[keep]
         scores = scores[keep]
         cls_ids = cls_ids[keep]
+        coef_cells = coef_cells[keep]
 
         if scores.numel() > topk_per_level:
             scores, idxs = torch.topk(scores, topk_per_level)
@@ -301,6 +333,7 @@ def _decode_detections(preds: dict, img_size: int, orig_h: int, orig_w: int,
             bw = bw[idxs]
             bh = bh[idxs]
             cls_ids = cls_ids[idxs]
+            coef_cells = coef_cells[idxs]
 
         x1 = (cx - bw / 2).clamp(0, img_size)
         y1 = (cy - bh / 2).clamp(0, img_size)
@@ -311,6 +344,7 @@ def _decode_detections(preds: dict, img_size: int, orig_h: int, orig_w: int,
         all_boxes.append(boxes)
         all_scores.append(scores)
         all_classes.append(cls_ids)
+        all_coeffs.append(coef_cells)
 
     if not all_boxes:
         return []
@@ -318,6 +352,7 @@ def _decode_detections(preds: dict, img_size: int, orig_h: int, orig_w: int,
     boxes = torch.cat(all_boxes, dim=0)
     scores = torch.cat(all_scores, dim=0)
     classes = torch.cat(all_classes, dim=0)
+    coeffs = torch.cat(all_coeffs, dim=0)
 
     # Class-aware NMS without extra dependencies.
     keep_indices = []
@@ -352,9 +387,19 @@ def _decode_detections(preds: dict, img_size: int, orig_h: int, orig_w: int,
             order = order[1:][iou <= iou_thresh]
 
     scale = min(img_size / orig_h, img_size / orig_w)
+    proto_map = proto[0] if proto is not None and proto.ndim == 4 else None
+    has_masks = proto_map is not None and proto_map.shape[0] == coeffs.shape[1]
+    # Horizon cutoff: discard detections whose centre is in the top 45% of the
+    # image.  In a Street View frame the ground plane (sidewalks, obstacles,
+    # surface defects) always lives in the lower half; the upper portion is sky,
+    # building facades and tree canopies — common sources of false positives.
+    horizon_cutoff = img_size * 0.45
     detections: List[Detection] = []
     for idx in keep_indices:
         x1, y1, x2, y2 = boxes[idx].tolist()
+        cy_scaled = (y1 + y2) / 2.0
+        if cy_scaled < horizon_cutoff:
+            continue  # above horizon — skip
         x1 = max(0.0, min(orig_w, x1 / scale))
         y1 = max(0.0, min(orig_h, y1 / scale))
         x2 = max(0.0, min(orig_w, x2 / scale))
@@ -362,12 +407,25 @@ def _decode_detections(preds: dict, img_size: int, orig_h: int, orig_w: int,
         area = max(0.0, (x2 - x1) * (y2 - y1))
         class_name = class_names[int(classes[idx].item())]
 
+        segmentation_mask = None
+        if has_masks:
+            coef_k = coeffs[idx].float()
+            logit_mask = torch.einsum("p,phw->hw", coef_k, proto_map.float()).clamp(-20.0, 20.0)
+            prob_mask = torch.sigmoid(logit_mask)
+            prob_mask = torch.nn.functional.interpolate(
+                prob_mask.unsqueeze(0).unsqueeze(0),
+                size=(orig_h, orig_w),
+                mode="bilinear",
+                align_corners=False,
+            )[0, 0]
+            segmentation_mask = _encode_mask_for_response(prob_mask)
+
         detections.append(
             Detection(
                 class_name=class_name,
                 confidence=round(float(scores[idx].item()), 3),
                 bbox=[round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)],
-                segmentation_mask=None,
+                segmentation_mask=segmentation_mask,
                 area=round(area, 1),
                 width_estimate=round((x2 - x1) / 50.0, 2) if class_name == "sidewalk" else None,
             )
@@ -393,6 +451,7 @@ def _run_model_on_rgb_image(
 
     detections = _decode_detections(
         outputs["preds"],
+        outputs.get("proto"),
         img_size=640,
         orig_h=orig_h,
         orig_w=orig_w,
@@ -569,7 +628,7 @@ async def root():
         "version": "1.0.0"
     }
 
-@app.post("/api/v1/analyze", response_model=AnalysisResponse)
+@app.post("/api/analyze", response_model=AnalysisResponse)
 async def analyze_image(file: UploadFile = File(...)):
     """
     Analyze a Street View image for accessibility features.
@@ -613,7 +672,7 @@ async def analyze_image(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail=error_detail[:500])
 
 
-@app.post("/api/v1/segments/assess", response_model=SegmentAssessmentResponse)
+@app.post("/api/segments/assess", response_model=SegmentAssessmentResponse)
 async def assess_segment(request: SegmentAssessmentRequest):
     """Assess whether a segment should be included in accessible pathfinding."""
     assessment = assess_segment_accessibility(
@@ -625,7 +684,7 @@ async def assess_segment(request: SegmentAssessmentRequest):
     return SegmentAssessmentResponse(**assessment.__dict__)
 
 
-@app.post("/api/v1/route", response_model=RouteResponse)
+@app.post("/api/route", response_model=RouteResponse)
 async def compute_route(request: RouteRequest):
     """Compute shortest accessible path on a provided graph structure.
 
@@ -674,6 +733,16 @@ async def compute_route(request: RouteRequest):
         analyzed_segments=analyzed_segments,
         warnings=warnings,
     )
+
+
+@app.post("/api/client-log")
+async def client_log(request: ClientLogRequest):
+    """Development helper: print frontend browser logs in the backend terminal."""
+    level = str(request.level or "info").upper()
+    path = request.path or "-"
+    stamp = request.timestamp or "-"
+    print(f"[ClientLog][{level}] {stamp} {path} :: {request.message}")
+    return {"ok": True}
 
 def preprocess_image(img: np.ndarray, target_size: int = 640) -> np.ndarray:
     """Resize and pad image to target size"""

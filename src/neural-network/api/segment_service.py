@@ -39,8 +39,6 @@ def assess_segment_accessibility(
 
     sidewalk_confidence = 0.0
     curb_ramp_confidence = 0.0
-    obstacle_penalty = 0.0
-    defect_penalty = 0.0
     reasons: List[str] = []
 
     for detection in detections:
@@ -54,21 +52,22 @@ def assess_segment_accessibility(
             sidewalk_confidence = max(sidewalk_confidence, confidence)
         elif class_name == "curb_ramp":
             curb_ramp_confidence = max(curb_ramp_confidence, confidence)
-        elif class_name == "obstacle":
-            obstacle_penalty += confidence * 0.35
-            reasons.append("Obstacle detected on the segment")
-        elif class_name == "surface_defect":
-            defect_penalty += confidence * 0.25
-            reasons.append("Surface defect detected on the segment")
 
     sidewalk_coverage = float(image_metadata.get("sidewalk_coverage", 0.0) or 0.0)
 
-    base_score = 0.0
-    base_score += sidewalk_confidence * 0.45
-    base_score += curb_ramp_confidence * 0.25
-    base_score += min(sidewalk_coverage, 1.0) * 0.3
-    base_score -= obstacle_penalty
-    base_score -= defect_penalty
+    # NOTE: obstacle and surface_defect counts are currently unreliable — the
+    # model generalises "obstacle" to parked cars, walls, and general street
+    # furniture at a ~50% false-positive rate.  Until the model is retrained
+    # with hard-negative examples those classes are excluded from the
+    # accessibility decision and score.  Only positive evidence (sidewalk
+    # presence and curb ramps) drives the decision.
+    score = min(1.0,
+        sidewalk_confidence * 0.5
+        + min(sidewalk_coverage, 1.0) * 0.3
+        + curb_ramp_confidence * 0.2
+    )
+
+    has_traversable_surface = sidewalk_confidence > 0.35 or sidewalk_coverage > 0.15
 
     if feature_counts["sidewalk"] > 0:
         reasons.append("Sidewalk surface detected")
@@ -78,14 +77,9 @@ def assess_segment_accessibility(
     if feature_counts["curb_ramp"] > 0:
         reasons.append("Curb ramp detected")
 
-    score = max(0.0, min(1.0, base_score))
-
-    if feature_counts["obstacle"] > 0:
+    if not has_traversable_surface:
         accessible = False
-        reasons.append("Blocked by an obstacle")
-    elif feature_counts["surface_defect"] > 0 and score < ACCESSIBLE_THRESHOLD:
-        accessible = False
-        reasons.append("Surface condition is too poor for safe travel")
+        reasons.append("No traversable surface detected")
     else:
         accessible = score >= ACCESSIBLE_THRESHOLD or (
             feature_counts["sidewalk"] > 0 and feature_counts["curb_ramp"] > 0

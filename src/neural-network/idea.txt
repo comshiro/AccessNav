@@ -32,7 +32,7 @@ zona arhitecturala/interfata
 fa o varianta alfa de model
 apoi v2 - agumentaari, maresti setul de date 
 
-rata de invatare - raportat la metoda gradientului - gradient decent
+rata de invatare - raportat la metoda gradientului - gradient descent
 
 test 
 train - real/fake

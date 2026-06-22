@@ -205,11 +205,13 @@ class DetectionSegLoss(nn.Module):
                 y2 = int((target_xyxy[k, 3] * sy).clamp(0, Hp).item())
                 if x2 <= x1 or y2 <= y1:
                     continue
-                # Crop-and-BCE: foreground inside bbox = 1, loss only in cropped region
-                logit_crop = logit_mask[y1:y2, x1:x2]
-                gt_crop = torch.ones_like(logit_crop)
+                # Box-supervised BCE over the full proto map:
+                # GT = 1 inside bbox, 0 outside. This gives both foreground AND
+                # background gradients, so the prototypes learn actual boundaries.
+                gt_mask = torch.zeros(Hp, Wp, device=device, dtype=torch.float32)
+                gt_mask[y1:y2, x1:x2] = 1.0
                 mask_loss_sum = mask_loss_sum + F.binary_cross_entropy_with_logits(
-                    logit_crop, gt_crop, reduction='mean'
+                    logit_mask, gt_mask, reduction='mean'
                 )
                 valid_masks += 1
             mask_loss = mask_loss_sum / max(valid_masks, 1)

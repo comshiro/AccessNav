@@ -10,14 +10,15 @@ export default function SignIn() {
   const navigate = useNavigate();
 
   const handleGoogleSignIn = async () => {
+    console.info('[SignIn] Google sign-in requested');
     setIsLoading(true);
     setError('');
     try {
       const user = await signInWithGoogle();
-      localStorage.setItem('user', JSON.stringify(user));
-      localStorage.setItem('token', user.token);
-      navigate('/onboarding');
+      console.info('[SignIn] Google sign-in success', { userId: user?.id, email: user?.email });
+      navigate('/dashboard');
     } catch (err) {
+      console.info('[SignIn] Google sign-in failed', { message: err?.message });
       setError(err.message || 'Failed to sign in with Google');
     } finally {
       setIsLoading(false);
@@ -35,6 +36,7 @@ export default function SignIn() {
     const confirmPassword = formData.get('confirm-password');
     
     try {
+      console.info('[SignIn] Email auth requested', { mode: isSignUp ? 'signup' : 'signin', email });
       let user;
       if (isSignUp) {
         user = await signUpWithEmail(email, password, confirmPassword);
@@ -42,9 +44,10 @@ export default function SignIn() {
         user = await signInWithEmail(email, password);
       }
       localStorage.setItem('user', JSON.stringify(user));
-      localStorage.setItem('token', user.token);
-      navigate('/onboarding');
+      console.info('[SignIn] Email auth success', { userId: user?.id, email: user?.email });
+      navigate(isSignUp ? '/onboarding' : '/dashboard');
     } catch (err) {
+      console.info('[SignIn] Email auth failed', { message: err?.message });
       setError(err.message || 'Authentication failed');
     } finally {
       setIsLoading(false);
@@ -125,15 +128,20 @@ export default function SignIn() {
             </div>
           )}
 
-          <button type="submit" className="submit-btn">
+          <button type="submit" className="submit-btn" aria-label={isSignUp ? 'Create new account' : 'Sign in to AccessNav'} aria-busy={isLoading}>
             {isSignUp ? 'Create Account' : 'Sign In'}
           </button>
         </form>
 
         <div className="signin-footer">
           <button
-            onClick={() => setIsSignUp(!isSignUp)}
+            onClick={() => {
+              console.info('[SignIn] Toggle mode', { nextMode: !isSignUp ? 'signup' : 'signin' });
+              setIsSignUp(!isSignUp);
+            }}
             className="toggle-btn"
+            aria-pressed={isSignUp}
+            aria-label={isSignUp ? 'Switch to sign in' : 'Switch to sign up'}
           >
             {isSignUp
               ? 'Already have an account? Sign in'
