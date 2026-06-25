@@ -5,7 +5,7 @@ This project now includes Heroku configuration for the ML backend (FastAPI + PyT
 ## Files Added For Heroku
 
 - `Procfile`: starts FastAPI with Uvicorn from the neural-network folder.
-- `runtime.txt`: pins Python runtime for Heroku.
+- `.python-version`: sets Python major runtime for Heroku.
 - `requirements.txt` (repo root): points Heroku to API dependencies.
 - `.slugignore`: excludes large training/data folders from slug upload.
 
@@ -44,7 +44,7 @@ heroku config:set MODEL_PATH=/tmp/accessnav-model.pt -a accessnav-ml-api
 ## 3. Deploy
 
 ```bash
-git add Procfile runtime.txt requirements.txt .slugignore src/neural-network/api/app.py src/neural-network/api/requirements.txt README.md
+git add Procfile .python-version requirements.txt .slugignore src/neural-network/api/app.py src/neural-network/api/requirements.txt README.md
 git commit -m "Add Heroku ML backend deployment setup"
 git push heroku main
 ```
