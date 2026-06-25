@@ -223,17 +223,12 @@ async function buildRoutingGraph(start, end, preferences = {}) {
   const segmentImages = preferences.segmentImages || {};
   const localWarnings = [];
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 8000);
-
   try {
     const response = await fetch(OVERPASS_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
       body: buildOverpassQuery(start, end),
-      signal: controller.signal,
     });
-    clearTimeout(timeoutId);
 
     if (!response.ok) {
       throw new Error(`Overpass request failed with status ${response.status}`);
@@ -243,8 +238,7 @@ async function buildRoutingGraph(start, end, preferences = {}) {
     const graph = overpassToGraph(payload, start, end, preferences, segmentImages);
     return { graph, localWarnings };
   } catch (error) {
-    clearTimeout(timeoutId);
-    const reason = error.name === 'AbortError' ? 'OSM data request timed out' : error.message;
+    const reason = error.message;
     localWarnings.push(`Using fallback route graph because OSM routing data was unavailable: ${reason}`);
     return {
       graph: buildSyntheticRoutingGraph(start, end, segmentImages),
@@ -387,9 +381,6 @@ export async function fetchAccessibleRoute(start, end, preferences = {}) {
       ? { graph: preferences.graph, localWarnings: [] }
       : await buildRoutingGraph(start, end, preferences);
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 12000);
-
     const response = await fetch(`${API_BASE_URL}/route`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -400,9 +391,7 @@ export async function fetchAccessibleRoute(start, end, preferences = {}) {
         excluded_segments: preferences.excludedSegments || [],
         analyze_segments: true,
       }),
-      signal: controller.signal,
     });
-    clearTimeout(timeoutId);
 
     const payload = await response.json();
     if (!response.ok) {

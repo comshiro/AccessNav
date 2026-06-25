@@ -4,7 +4,6 @@ import { fetchAccessibleRoute, searchDestinations } from '../../services/accessi
 import './Map.css';
 
 const routePreferenceOptions = [
-  { id: 'avoidStairs', label: 'Avoid stairs' },
   { id: 'preferRamps', label: 'Prefer ramps' },
   { id: 'preferTransit', label: 'Prefer transit' },
   { id: 'stepFreeOnly', label: 'Step-free only' },
@@ -44,12 +43,12 @@ export default function Map() {
   const [mapCenter, setMapCenter] = useState([48.0, 20.0]); // Central Europe default — updated once start is set
   const [selectedDestinationId, setSelectedDestinationId] = useState(null);
   const [selectedDestination, setSelectedDestination] = useState(null);
+  const [isPickingDestinationOnMap, setIsPickingDestinationOnMap] = useState(false);
   const [destinationQuery, setDestinationQuery] = useState('');
   const [searchResults, setSearchResults] = useState([]);
   const [isSearching, setIsSearching] = useState(false);
   const [destinationStatus, setDestinationStatus] = useState('Search for a destination above.');
   const [routePreferences, setRoutePreferences] = useState({
-    avoidStairs: true,
     preferRamps: true,
     preferTransit: false,
     stepFreeOnly: true,
@@ -58,6 +57,9 @@ export default function Map() {
   const [routeLoading, setRouteLoading] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [routeMessage, setRouteMessage] = useState('Choose a destination to generate an accessible route.');
+  const [rampMarkers, setRampMarkers] = useState([]);
+  const [isLoadingRamps, setIsLoadingRamps] = useState(false);
+  const [rampStatus, setRampStatus] = useState('');
 
   const startPoint = userLocation || mapCenter;
   const locationLabel = userLocation ? 'Your current location' : 'Map center';
@@ -98,7 +100,7 @@ export default function Map() {
           applyUserLocation(
             location,
             position.coords.accuracy,
-            `Using your current location. Accuracy is approximately ${Math.round(position.coords.accuracy)} m.`
+            'Using your current location.'
           );
         },
         (error) => {
@@ -124,12 +126,132 @@ export default function Map() {
     }));
   };
 
+  // Fetch ramps from OSM when ramps filter is toggled
+  useEffect(() => {
+    if (!activeFilters.ramps) {
+      setRampMarkers([]);
+      setRampStatus('');
+      return;
+    }
+
+    if (!mapCenter) return;
+
+    const fetchRamps = async () => {
+      setIsLoadingRamps(true);
+      setRampStatus('Loading ramps from OpenStreetMap...');
+      try {
+        const [lat, lng] = mapCenter;
+        // Keep query reasonably small to avoid Overpass timeouts.
+        const bbox = [lat - 0.012, lng - 0.012, lat + 0.012, lng + 0.012];
+        
+        const query = `
+          [out:json][timeout:20][bbox:${bbox[0]},${bbox[1]},${bbox[2]},${bbox[3]}];
+          (
+            node["ramp"="yes"];
+            way["ramp"="yes"];
+            node["kerb"~"^(lowered|flush)$"];
+            way["kerb"~"^(lowered|flush)$"];
+            node["curb_ramp"="yes"];
+            way["curb_ramp"="yes"];
+            node["highway"="crossing"]["kerb"];
+            way["highway"="crossing"]["kerb"];
+          );
+          out geom;
+        `;
+
+        const endpoints = [
+          'https://overpass-api.de/api/interpreter',
+          'https://lz4.overpass-api.de/api/interpreter',
+          'https://overpass.kumi.systems/api/interpreter',
+        ];
+
+        let data = null;
+        let lastError = null;
+
+        for (const endpoint of endpoints) {
+          try {
+            const controller = new AbortController();
+            const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+
+            const response = await fetch(endpoint, {
+              method: 'POST',
+              body: new URLSearchParams({ data: query }),
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              signal: controller.signal,
+            });
+
+            window.clearTimeout(timeoutId);
+
+            if (!response.ok) {
+              throw new Error(`Overpass API error (${response.status})`);
+            }
+
+            data = await response.json();
+            break;
+          } catch (error) {
+            lastError = error;
+            log('ramp fetch endpoint failed', { endpoint, message: error?.message });
+          }
+        }
+
+        if (!data) {
+          throw lastError || new Error('No Overpass endpoint available');
+        }
+        
+        const markers = [];
+        data.elements.forEach(el => {
+          let lat, lng;
+          if (el.type === 'node') {
+            lat = el.lat;
+            lng = el.lon;
+          } else if (el.type === 'way' && el.geometry && el.geometry.length > 0) {
+            // Use center of way
+            const center = el.geometry[Math.floor(el.geometry.length / 2)];
+            lat = center.lat;
+            lng = center.lon;
+          }
+          
+          if (lat && lng) {
+            markers.push({
+              position: [lat, lng],
+              type: 'ramps',
+              title: 'Ramp',
+              description: 'Curb ramp or accessibility ramp'
+            });
+          }
+        });
+        
+        log('ramps fetched', { count: markers.length });
+        setRampMarkers(markers);
+        setRampStatus(
+          markers.length > 0
+            ? `Showing ${markers.length} ramp marker${markers.length === 1 ? '' : 's'} from OpenStreetMap.`
+            : 'No ramps found in this area. Try a denser city center.'
+        );
+      } catch (error) {
+        console.error('Error fetching ramps:', error);
+        log('ramps fetch error', { message: error?.message });
+        setRampMarkers([]);
+        const isRateLimited = String(error?.message || '').includes('429');
+        setRampStatus(
+          isRateLimited
+            ? 'OpenStreetMap query is rate-limited right now. Wait a moment and toggle ramps again.'
+            : 'Could not load ramps from OpenStreetMap right now.'
+        );
+      } finally {
+        setIsLoadingRamps(false);
+      }
+    };
+    
+    fetchRamps();
+  }, [activeFilters.ramps, mapCenter]);
+
   const handleLocationFound = (event) => {
     const location = [event.latlng.lat, event.latlng.lng];
     applyUserLocation(
       location,
       event.accuracy,
-      `Using your current location. Accuracy is approximately ${Math.round(event.accuracy || 0)} m.`
+      'Using your current location.'
     );
   };
 
@@ -189,7 +311,7 @@ export default function Map() {
           applyUserLocation(
             location,
             position.coords.accuracy,
-            `Using your current location. Accuracy is approximately ${Math.round(position.coords.accuracy)} m.`
+            'Using your current location.'
           );
           setRouteMessage('Current location updated for route planning.');
         },
@@ -248,6 +370,7 @@ export default function Map() {
 
   const handleMapStartPick = () => {
     log('toggle map start picking', { nextValue: !isPickingStartOnMap });
+    setIsPickingDestinationOnMap(false);
     setIsPickingStartOnMap((previous) => !previous);
     setStartStatus((previous) => (
       previous === 'Click the map to set a manual start point.'
@@ -256,16 +379,43 @@ export default function Map() {
     ));
   };
 
+  const handleMapDestinationPick = () => {
+    log('toggle map destination picking', { nextValue: !isPickingDestinationOnMap });
+    setIsPickingStartOnMap(false);
+    setIsPickingDestinationOnMap((previous) => !previous);
+    setDestinationStatus((previous) => (
+      previous === 'Click the map to set a destination point.'
+        ? 'Map-click destination selection cancelled.'
+        : 'Click the map to set a destination point.'
+    ));
+  };
+
   const handleMapClick = (latlng) => {
-    if (!isPickingStartOnMap) {
+    if (!isPickingStartOnMap && !isPickingDestinationOnMap) {
       log('map click ignored because start picking is off');
       return;
     }
 
-    log('map click used for start point', { lat: latlng.lat, lng: latlng.lng });
-    const location = [latlng.lat, latlng.lng];
-    applyManualStart(location, `Manual start point set from the map at ${latlng.lat.toFixed(4)}, ${latlng.lng.toFixed(4)}.`);
-    setRouteMessage('Starting point updated from the map.');
+    if (isPickingStartOnMap) {
+      log('map click used for start point', { lat: latlng.lat, lng: latlng.lng });
+      const location = [latlng.lat, latlng.lng];
+      applyManualStart(location, `Manual start point set from the map at ${latlng.lat.toFixed(4)}, ${latlng.lng.toFixed(4)}.`);
+      setRouteMessage('Starting point updated from the map.');
+      return;
+    }
+
+    log('map click used for destination point', { lat: latlng.lat, lng: latlng.lng });
+    const destination = {
+      id: `map-destination-${latlng.lat.toFixed(5)}-${latlng.lng.toFixed(5)}`,
+      label: `Map point (${latlng.lat.toFixed(4)}, ${latlng.lng.toFixed(4)})`,
+      description: 'Destination selected directly on map',
+      coordinates: [latlng.lat, latlng.lng],
+    };
+    setSelectedDestinationId(destination.id);
+    setSelectedDestination(destination);
+    setIsPickingDestinationOnMap(false);
+    setDestinationStatus(`Destination set from map at ${latlng.lat.toFixed(4)}, ${latlng.lng.toFixed(4)}.`);
+    setRouteMessage(`Destination set to map point at ${latlng.lat.toFixed(4)}, ${latlng.lng.toFixed(4)}.`);
   };
 
   const handleDestinationSearch = async (event) => {
@@ -308,6 +458,7 @@ export default function Map() {
     log('destination selected', { id: destination.id, label: destination.label });
     setSelectedDestinationId(destination.id);
     setSelectedDestination(destination);
+    setIsPickingDestinationOnMap(false);
     // Don't re-center the map on the destination — keep showing the start area
     setDestinationStatus(`Destination set: ${destination.label}.`);
     setRouteMessage(`Destination set to ${destination.label}. Ready to calculate a route.`);
@@ -331,9 +482,6 @@ export default function Map() {
             <div className="location-card">
               <strong>{locationLabel}</strong>
               <p>{startPoint[0].toFixed(4)}, {startPoint[1].toFixed(4)}</p>
-              <p className="location-status">
-                {formattedAccuracy ? `Approximate accuracy: ${formattedAccuracy}` : 'Accuracy unavailable.'}
-              </p>
               <p className="location-note">{locationStatus}</p>
               <div className="start-actions">
                 <button className="text-button" onClick={handleUseMyLocation} type="button">
@@ -363,7 +511,6 @@ export default function Map() {
                 </button>
               </div>
             </form>
-            <p className="destination-status" aria-live="polite">{startStatus}</p>
 
             {startSearchResults.length > 0 && (
               <ul className="search-results" aria-label="Start point search results">
@@ -403,6 +550,11 @@ export default function Map() {
                 </button>
               </div>
             </form>
+            <div className="start-actions">
+              <button className="text-button" onClick={handleMapDestinationPick} type="button">
+                {isPickingDestinationOnMap ? 'Cancel map pick' : 'Pick destination on map'}
+              </button>
+            </div>
             <p className="destination-status" aria-live="polite">{destinationStatus}</p>
 
             {searchResults.length > 0 && (
@@ -514,6 +666,11 @@ export default function Map() {
             <div className="filter-bar-copy">
               <strong>Map filters:</strong> toggle the features you want to focus on while route planning.
             </div>
+            {activeFilters.ramps && (
+              <p className="filter-status" aria-live="polite">
+                {isLoadingRamps ? 'Loading ramps from OpenStreetMap...' : rampStatus}
+              </p>
+            )}
             <div className="filter-scroll" role="list" aria-label="Feature filters">
               {featureFilters.map((filter) => (
                 <button
@@ -536,7 +693,7 @@ export default function Map() {
             <MapView
               center={mapCenter}
               zoom={userLocation ? 15 : 5}
-              markers={[]}
+              markers={[...rampMarkers]}
               filters={activeFilters}
               routeCoordinates={routeResult?.coordinates || []}
               userLocation={userLocation}
