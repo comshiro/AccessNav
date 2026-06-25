@@ -29,11 +29,19 @@ app = FastAPI(
     version="1.0.0"
 )
 
+_allowed_origins_raw = os.environ.get("ALLOWED_ORIGINS") or os.environ.get("ALLOWED_ORIGIN")
+if _allowed_origins_raw:
+    allowed_origins = [origin.strip() for origin in _allowed_origins_raw.split(",") if origin.strip()]
+else:
+    allowed_origins = ["*"]
+
+allow_credentials = "*" not in allowed_origins
+
 # CORS middleware for frontend access
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Configure properly in production
-    allow_credentials=True,
+    allow_origins=allowed_origins,
+    allow_credentials=allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -141,8 +149,40 @@ def _load_env_file() -> None:
 _load_env_file()
 
 
+def _download_model_from_url(model_url: str, target_path: Path) -> Path:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    timeout_seconds = int(os.environ.get("MODEL_DOWNLOAD_TIMEOUT_SEC", "300"))
+
+    print(f"Downloading model checkpoint from {model_url} to {target_path}")
+    with urlopen(model_url, timeout=timeout_seconds) as response, target_path.open("wb") as output_file:
+        while True:
+            chunk = response.read(1024 * 1024)
+            if not chunk:
+                break
+            output_file.write(chunk)
+    print("Model download complete")
+    return target_path
+
+
 def _resolve_model_path() -> Path:
     configured = os.environ.get("MODEL_PATH")
+    model_url = os.environ.get("MODEL_URL")
+
+    if configured and Path(configured).exists():
+        return Path(configured)
+
+    if model_url:
+        if configured:
+            target_path = Path(configured)
+        else:
+            parsed = urlparse(model_url)
+            filename = Path(parsed.path).name or "accessnav-model.pt"
+            target_path = Path("/tmp") / filename
+
+        if target_path.exists():
+            return target_path
+        return _download_model_from_url(model_url, target_path)
+
     if configured:
         return Path(configured)
 
@@ -672,7 +712,7 @@ async def analyze_image(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail=error_detail[:500])
 
 
-@app.post("/api/segments/assess", response_model=SegmentAssessmentResponse)
+@app.post("/api/assess-segment", response_model=SegmentAssessmentResponse)
 async def assess_segment(request: SegmentAssessmentRequest):
     """Assess whether a segment should be included in accessible pathfinding."""
     assessment = assess_segment_accessibility(

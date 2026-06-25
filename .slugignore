@@ -1,0 +1,11 @@
+node_modules/
+.vscode/
+.git/
+
+# Keep Heroku slug small: training assets are not needed by the web API runtime
+src/neural-network/data/
+src/neural-network/documentation/
+src/neural-network/experiments/
+src/neural-network/visualisations/
+src/neural-network/visualisations_v2/
+src/neural-network/visualisations_v2_sidewalk/
