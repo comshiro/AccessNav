@@ -7,70 +7,35 @@
 const API_BASE_URL = import.meta.env?.VITE_ML_API_URL || 'http://127.0.0.1:8001/api';
 const OVERPASS_URL = import.meta.env?.VITE_OVERPASS_URL || 'https://overpass-api.de/api/interpreter';
 const NOMINATIM_URL = import.meta.env?.VITE_NOMINATIM_URL || 'https://nominatim.openstreetmap.org/search';
-
+const OVERPASS_MIRRORS = [
+  OVERPASS_URL,
+  'https://lz4.overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+];
+const OVERPASS_TILE_MAX_SPAN = 0.004;
+const OVERPASS_TILE_MAX_COUNT = 16;
+const OVERPASS_RETRY_TILE_MAX_SPAN = 0.002;
+const OVERPASS_RETRY_TILE_MAX_COUNT = 36;
+const OVERPASS_REQUEST_TIMEOUT_MS = 30000;
+const OVERPASS_RETRYABLE_STATUSES = new Set([406, 408, 409, 425, 429, 500, 502, 503, 504]);
+const OVERPASS_MIRROR_DELAY_BASE_MS = 500;
+const OVERPASS_MIRROR_DELAY_JITTER_MS = 900;
+const USE_OVERPASS_PROXY = import.meta.env?.VITE_USE_OVERPASS_PROXY !== 'false';
+const OVERPASS_PROXY_URL = `${API_BASE_URL}/overpass`;
 const WALKABLE_HIGHWAYS = new Set([
   'footway',
   'path',
   'pedestrian',
+  'steps',
   'living_street',
   'residential',
   'service',
+  'track',
   'unclassified',
   'tertiary',
   'secondary',
   'primary',
-  'track',
-  'cycleway',
-  'steps',
 ]);
-
-function haversineMeters(start, end) {
-  const toRadians = (value) => (value * Math.PI) / 180;
-  const [lat1, lon1] = start;
-  const [lat2, lon2] = end;
-  const dLat = toRadians(lat2 - lat1);
-  const dLon = toRadians(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRadians(lat1)) * Math.cos(toRadians(lat2)) * Math.sin(dLon / 2) ** 2;
-  return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-function buildSyntheticRoutingGraph(start, end, segmentImages = {}) {
-  const [startLat, startLng] = start;
-  const [endLat, endLng] = end;
-  const midLat = (startLat + endLat) / 2;
-  const midLng = (startLng + endLng) / 2;
-
-  const nodes = [
-    { id: 'start', lat: startLat, lng: startLng },
-    { id: 'north', lat: midLat + 0.0025, lng: midLng - 0.0018 },
-    { id: 'center', lat: midLat, lng: midLng },
-    { id: 'south', lat: midLat - 0.0025, lng: midLng + 0.0018 },
-    { id: 'end', lat: endLat, lng: endLng },
-  ];
-
-  const coords = Object.fromEntries(nodes.map((node) => [node.id, [node.lat, node.lng]]));
-  const edge = (u, v, segmentId, weightMultiplier = 1) => ({
-    u,
-    v,
-    weight: Math.round(haversineMeters(coords[u], coords[v]) * weightMultiplier),
-    segment_id: segmentId,
-    image_sources: segmentImages[segmentId] || [],
-  });
-
-  return {
-    nodes,
-    edges: [
-      edge('start', 'center', 'center_1', 1.0),
-      edge('center', 'end', 'center_2', 1.0),
-      edge('start', 'north', 'north_1', 1.1),
-      edge('north', 'end', 'north_2', 1.1),
-      edge('start', 'south', 'south_1', 1.12),
-      edge('south', 'end', 'south_2', 1.12),
-    ],
-  };
-}
 
 function corridorBounds(start, end) {
   const [startLat, startLng] = start;
@@ -84,6 +49,21 @@ function corridorBounds(start, end) {
     north: Math.max(startLat, endLat) + latPadding,
     east: Math.max(startLng, endLng) + lngPadding,
   };
+}
+
+function haversineMeters(start, end) {
+  const toRadians = (degrees) => (degrees * Math.PI) / 180;
+  const [lat1, lng1] = start;
+  const [lat2, lng2] = end;
+  const earthRadiusMeters = 6371000;
+  const dLat = toRadians(lat2 - lat1);
+  const dLng = toRadians(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRadians(lat1)) * Math.cos(toRadians(lat2)) *
+      Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return earthRadiusMeters * c;
 }
 
 function nearestNodeId(nodes, point) {
@@ -120,14 +100,178 @@ function edgePenalty(tags, preferences = {}) {
 
 function buildOverpassQuery(start, end) {
   const { south, west, north, east } = corridorBounds(start, end);
+  return buildOverpassQueryForBounds({ south, west, north, east }, 'strict');
+}
+
+function buildOverpassWaysClause(bounds, queryMode = 'strict') {
+  const strictWays = `
+      way
+        ["highway"~"footway|path|pedestrian|steps|living_street|residential|service|track|unclassified"]
+        ["area"!~"yes"]
+        ["foot"!~"no|private"]
+        ["access"!~"no|private"]
+        (${bounds.south},${bounds.west},${bounds.north},${bounds.east});`;
+
+  if (queryMode !== 'relaxed') {
+    return strictWays;
+  }
+
+  const sidewalkWays = `
+      way
+        ["highway"~"tertiary|secondary|primary"]
+        ["sidewalk"~"yes|left|right|both"]
+        ["area"!~"yes"]
+        ["foot"!~"no|private"]
+        ["access"!~"no|private"]
+        (${bounds.south},${bounds.west},${bounds.north},${bounds.east});`;
+
+  return `${strictWays}\n${sidewalkWays}`;
+}
+
+function buildOverpassQueryForBounds(bounds, queryMode = 'strict') {
+  const waysClause = buildOverpassWaysClause(bounds, queryMode);
   return `
-    [out:json][timeout:25];
+    [out:json][timeout:20];
     (
-      way["highway"](${south},${west},${north},${east});
+${waysClause}
     );
     (._;>;);
-    out body;
+    out body qt;
   `;
+}
+
+function buildOverpassQueries(start, end, options = {}) {
+  const maxSpan = options.maxSpan || OVERPASS_TILE_MAX_SPAN;
+  const maxCount = options.maxCount || OVERPASS_TILE_MAX_COUNT;
+  const queryMode = options.queryMode || 'strict';
+  const bounds = corridorBounds(start, end);
+  const latSpan = Math.max(0.0001, bounds.north - bounds.south);
+  const lngSpan = Math.max(0.0001, bounds.east - bounds.west);
+
+  const latSteps = Math.max(1, Math.ceil(latSpan / maxSpan));
+  const lngSteps = Math.max(1, Math.ceil(lngSpan / maxSpan));
+  const tileCount = latSteps * lngSteps;
+
+  // Guard rail for very long routes to avoid flooding mirrors with tile requests.
+  if (tileCount <= 1 || tileCount > maxCount) {
+    return [buildOverpassQueryForBounds(bounds, queryMode)];
+  }
+
+  const latStepSize = latSpan / latSteps;
+  const lngStepSize = lngSpan / lngSteps;
+  const queries = [];
+
+  for (let latIndex = 0; latIndex < latSteps; latIndex += 1) {
+    const south = bounds.south + latIndex * latStepSize;
+    const north = latIndex === latSteps - 1 ? bounds.north : south + latStepSize;
+
+    for (let lngIndex = 0; lngIndex < lngSteps; lngIndex += 1) {
+      const west = bounds.west + lngIndex * lngStepSize;
+      const east = lngIndex === lngSteps - 1 ? bounds.east : west + lngStepSize;
+      queries.push(buildOverpassQueryForBounds({ south, west, north, east }, queryMode));
+    }
+  }
+
+  return queries;
+}
+
+function mergeOverpassPayloads(payloads) {
+  const seen = new Set();
+  const elements = [];
+
+  for (const payload of payloads) {
+    for (const element of payload?.elements || []) {
+      const key = `${element.type}:${element.id}`;
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      elements.push(element);
+    }
+  }
+
+  return { elements };
+}
+
+async function fetchOverpassGraph(url, query) {
+  if (USE_OVERPASS_PROXY) {
+    const proxyResponse = await fetch(OVERPASS_PROXY_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        query,
+        preferred_url: url,
+      }),
+    });
+
+    if (!proxyResponse.ok) {
+      const detail = await proxyResponse.text();
+      const error = new Error(`Overpass proxy failed with status ${proxyResponse.status}${detail ? `: ${detail}` : ''}`);
+      error.status = proxyResponse.status;
+      error.retryable = OVERPASS_RETRYABLE_STATUSES.has(proxyResponse.status);
+      throw error;
+    }
+
+    return await proxyResponse.json();
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), OVERPASS_REQUEST_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        Accept: 'application/json',
+      },
+      body: new URLSearchParams({ data: query }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      const error = new Error(`Overpass request failed with status ${response.status}`);
+      error.status = response.status;
+      error.retryable = OVERPASS_RETRYABLE_STATUSES.has(response.status);
+      throw error;
+    }
+
+    return await response.json();
+  } catch (error) {
+    if (error.name === 'AbortError') {
+      const timeoutError = new Error(`Overpass request timed out after ${OVERPASS_REQUEST_TIMEOUT_MS}ms`);
+      timeoutError.retryable = true;
+      throw timeoutError;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function shouldRetryWithFinerTiles(errors) {
+  return errors.some((error) => error?.retryable);
+}
+
+function isSparseGraphError(error) {
+  const message = error?.message || '';
+  return message.includes('OSM returned no usable walking edges') || message.includes('Could not snap start or destination');
+}
+
+function shouldTryRelaxedQueries(errors) {
+  return errors.some((error) => isSparseGraphError(error));
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function jitteredMirrorDelayMs(attemptIndex = 0) {
+  const jitter = Math.floor(Math.random() * OVERPASS_MIRROR_DELAY_JITTER_MS);
+  return OVERPASS_MIRROR_DELAY_BASE_MS + attemptIndex * 250 + jitter;
 }
 
 function overpassToGraph(payload, start, end, preferences = {}, segmentImages = {}) {
@@ -221,30 +365,74 @@ function overpassToGraph(payload, start, end, preferences = {}, segmentImages = 
 
 async function buildRoutingGraph(start, end, preferences = {}) {
   const segmentImages = preferences.segmentImages || {};
-  const localWarnings = [];
+  const planConfigs = [
+    { maxSpan: OVERPASS_TILE_MAX_SPAN, maxCount: OVERPASS_TILE_MAX_COUNT, retryPass: false },
+    { maxSpan: OVERPASS_RETRY_TILE_MAX_SPAN, maxCount: OVERPASS_RETRY_TILE_MAX_COUNT, retryPass: true },
+  ];
+  const queryStages = [
+    { queryMode: 'strict', relaxed: false },
+    { queryMode: 'relaxed', relaxed: true },
+  ];
 
-  try {
-    const response = await fetch(OVERPASS_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-      body: buildOverpassQuery(start, end),
-    });
+  const failures = [];
 
-    if (!response.ok) {
-      throw new Error(`Overpass request failed with status ${response.status}`);
+  for (const stage of queryStages) {
+    const stageErrors = [];
+    const mirrorsToTry = USE_OVERPASS_PROXY ? [OVERPASS_URL] : OVERPASS_MIRRORS;
+
+    for (const plan of planConfigs) {
+      const queries = buildOverpassQueries(start, end, {
+        maxSpan: plan.maxSpan,
+        maxCount: plan.maxCount,
+        queryMode: stage.queryMode,
+      });
+
+      const localWarnings = [];
+      if (queries.length > 1) {
+        localWarnings.push(`Routing corridor split into ${queries.length} smaller OpenStreetMap queries for reliability.`);
+      }
+      if (plan.retryPass) {
+        localWarnings.push('Retrying route lookup with finer OpenStreetMap query tiling after transient mirror failures.');
+      }
+      if (stage.relaxed) {
+        localWarnings.push('Strict pedestrian query returned sparse graph data; retrying with a relaxed sidewalk-aware OpenStreetMap query.');
+      }
+
+      const passErrors = [];
+
+      for (let mirrorIndex = 0; mirrorIndex < mirrorsToTry.length; mirrorIndex += 1) {
+        const url = mirrorsToTry[mirrorIndex];
+        try {
+          const payloads = [];
+          for (const query of queries) {
+            payloads.push(await fetchOverpassGraph(url, query));
+          }
+          const payload = payloads.length === 1 ? payloads[0] : mergeOverpassPayloads(payloads);
+          const graph = overpassToGraph(payload, start, end, preferences, segmentImages);
+          return { graph, localWarnings };
+        } catch (error) {
+          passErrors.push(error);
+          stageErrors.push(error);
+          failures.push(`${url}: ${error.message}`);
+          if (mirrorIndex < mirrorsToTry.length - 1) {
+            await sleep(jitteredMirrorDelayMs(mirrorIndex));
+          }
+        }
+      }
+
+      if (!shouldRetryWithFinerTiles(passErrors) || plan.retryPass) {
+        break;
+      }
     }
 
-    const payload = await response.json();
-    const graph = overpassToGraph(payload, start, end, preferences, segmentImages);
-    return { graph, localWarnings };
-  } catch (error) {
-    const reason = error.message;
-    localWarnings.push(`Using fallback route graph because OSM routing data was unavailable: ${reason}`);
-    return {
-      graph: buildSyntheticRoutingGraph(start, end, segmentImages),
-      localWarnings,
-    };
+    if (!stage.relaxed && shouldTryRelaxedQueries(stageErrors)) {
+      continue;
+    }
+
+    break;
   }
+
+  throw new Error(`OSM routing data unavailable: ${failures.join(' | ')}`);
 }
 
 async function fetchOSRMRoute(start, end, reason = 'unavailable') {
@@ -260,12 +448,18 @@ async function fetchOSRMRoute(start, end, reason = 'unavailable') {
   const route = data.routes[0];
   // OSRM returns [lng, lat]; Leaflet expects [lat, lng]
   const coordinates = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+  const reasonText = String(reason || '').toLowerCase();
+  const noSuitableRoute = reasonText.includes('no route found') || reasonText.includes('constraints');
+  const warningMessage = noSuitableRoute
+    ? `No suitable accessible route was found with the current preferences. Showing the closest available walking route (${reason}).`
+    : `Route calculated via OpenStreetMap routing. Accessibility analysis is unavailable (${reason}).`;
+
   return {
     coordinates,
     distance: Number((route.distance / 1000).toFixed(2)),
     duration: Math.max(1, Math.round(route.duration / 60)),
     accessibilityScore: null,
-    warnings: [`Route calculated via OpenStreetMap routing. Accessibility analysis is unavailable (${reason}).`],
+    warnings: [warningMessage],
     excludedSegments: [],
     analyzedSegments: [],
     waypoints: [],

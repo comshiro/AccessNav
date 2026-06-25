@@ -2,10 +2,14 @@ import os
 import sys
 import time
 import math
+import json
+import random
+import hashlib
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode, urlparse
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
 
 import cv2
 import numpy as np
@@ -118,6 +122,11 @@ class ClientLogRequest(BaseModel):
     path: Optional[str] = None
     timestamp: Optional[str] = None
 
+
+class OverpassProxyRequest(BaseModel):
+    query: str
+    preferred_url: Optional[str] = None
+
 # Global model instance
 model = None
 device = None
@@ -127,6 +136,22 @@ model_status = {
     "checkpoint": None,
     "error": None,
 }
+
+OVERPASS_MIRRORS = [
+    url.strip()
+    for url in os.environ.get(
+        "OVERPASS_MIRRORS",
+        "https://overpass-api.de/api/interpreter,https://lz4.overpass-api.de/api/interpreter,https://overpass.kumi.systems/api/interpreter",
+    ).split(",")
+    if url.strip()
+]
+OVERPASS_TIMEOUT_SEC = int(os.environ.get("OVERPASS_TIMEOUT_SEC", "20"))
+OVERPASS_CACHE_TTL_SEC = int(os.environ.get("OVERPASS_CACHE_TTL_SEC", "120"))
+OVERPASS_USER_AGENT = os.environ.get(
+    "OVERPASS_USER_AGENT",
+    "AccessNav/1.0 (route proxy; contact: accessnav-project)",
+)
+_overpass_cache: Dict[str, tuple[float, Dict[str, Any]]] = {}
 
 
 def _load_env_file() -> None:
@@ -147,6 +172,87 @@ def _load_env_file() -> None:
 
 
 _load_env_file()
+
+
+def _overpass_cache_key(query: str) -> str:
+    return hashlib.sha256(query.encode("utf-8")).hexdigest()
+
+
+def _get_cached_overpass_payload(query: str) -> Optional[Dict[str, Any]]:
+    cache_key = _overpass_cache_key(query)
+    entry = _overpass_cache.get(cache_key)
+    if entry is None:
+        return None
+    expires_at, payload = entry
+    if time.time() >= expires_at:
+        _overpass_cache.pop(cache_key, None)
+        return None
+    return payload
+
+
+def _set_cached_overpass_payload(query: str, payload: Dict[str, Any]) -> None:
+    cache_key = _overpass_cache_key(query)
+    _overpass_cache[cache_key] = (time.time() + OVERPASS_CACHE_TTL_SEC, payload)
+
+
+def _post_overpass(url: str, query: str) -> Dict[str, Any]:
+    body = urlencode({"data": query}).encode("utf-8")
+    request = Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+            "Accept": "application/json",
+            "User-Agent": OVERPASS_USER_AGENT,
+        },
+        method="POST",
+    )
+    with urlopen(request, timeout=OVERPASS_TIMEOUT_SEC) as response:
+        raw = response.read().decode("utf-8")
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        raise ValueError("Unexpected Overpass payload shape")
+    return payload
+
+
+def _ordered_overpass_mirrors(preferred_url: Optional[str]) -> List[str]:
+    if preferred_url and preferred_url in OVERPASS_MIRRORS:
+        return [preferred_url, *[url for url in OVERPASS_MIRRORS if url != preferred_url]]
+    return OVERPASS_MIRRORS
+
+
+@app.post("/api/overpass")
+async def proxy_overpass(request: OverpassProxyRequest):
+    query = request.query.strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="Overpass query is required")
+
+    cached = _get_cached_overpass_payload(query)
+    if cached is not None:
+        return cached
+
+    failures: List[str] = []
+    mirrors = _ordered_overpass_mirrors(request.preferred_url)
+
+    for index, mirror in enumerate(mirrors):
+        try:
+            payload = _post_overpass(mirror, query)
+            _set_cached_overpass_payload(query, payload)
+            return payload
+        except HTTPError as exc:
+            failures.append(f"{mirror}: HTTP {exc.code}")
+        except URLError as exc:
+            failures.append(f"{mirror}: {exc.reason}")
+        except Exception as exc:
+            failures.append(f"{mirror}: {exc}")
+
+        if index < len(mirrors) - 1:
+            time.sleep(0.25 + random.random() * 0.75)
+
+    raise HTTPException(
+        status_code=502,
+        detail=f"Overpass unavailable after mirror retries: {' | '.join(failures)}",
+    )
 
 
 def _download_model_from_url(model_url: str, target_path: Path) -> Path:
