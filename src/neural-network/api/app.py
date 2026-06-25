@@ -145,7 +145,7 @@ OVERPASS_MIRRORS = [
     ).split(",")
     if url.strip()
 ]
-OVERPASS_TIMEOUT_SEC = int(os.environ.get("OVERPASS_TIMEOUT_SEC", "20"))
+OVERPASS_TIMEOUT_SEC = int(os.environ.get("OVERPASS_TIMEOUT_SEC", "40"))
 OVERPASS_CACHE_TTL_SEC = int(os.environ.get("OVERPASS_CACHE_TTL_SEC", "120"))
 OVERPASS_USER_AGENT = os.environ.get(
     "OVERPASS_USER_AGENT",
@@ -207,12 +207,16 @@ def _post_overpass(url: str, query: str) -> Dict[str, Any]:
         },
         method="POST",
     )
-    with urlopen(request, timeout=OVERPASS_TIMEOUT_SEC) as response:
-        raw = response.read().decode("utf-8")
-    payload = json.loads(raw)
-    if not isinstance(payload, dict):
-        raise ValueError("Unexpected Overpass payload shape")
-    return payload
+    try:
+        with urlopen(request, timeout=OVERPASS_TIMEOUT_SEC) as response:
+            raw = response.read().decode("utf-8")
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise ValueError("Unexpected Overpass payload shape")
+        return payload
+    except Exception as exc:
+        print(f"[Overpass Proxy] Failed to fetch from {url}: {type(exc).__name__}: {str(exc)[:200]}")
+        raise
 
 
 def _ordered_overpass_mirrors(preferred_url: Optional[str]) -> List[str]:
@@ -233,25 +237,38 @@ async def proxy_overpass(request: OverpassProxyRequest):
 
     failures: List[str] = []
     mirrors = _ordered_overpass_mirrors(request.preferred_url)
+    print(f"[Overpass Proxy] Attempting {len(mirrors)} mirror(s): {mirrors}")
 
     for index, mirror in enumerate(mirrors):
         try:
+            print(f"[Overpass Proxy] Trying mirror {index + 1}/{len(mirrors)}: {mirror}")
             payload = _post_overpass(mirror, query)
+            print(f"[Overpass Proxy] Success with {mirror}")
             _set_cached_overpass_payload(query, payload)
             return payload
         except HTTPError as exc:
-            failures.append(f"{mirror}: HTTP {exc.code}")
+            msg = f"{mirror}: HTTP {exc.code}"
+            print(f"[Overpass Proxy] {msg}")
+            failures.append(msg)
         except URLError as exc:
-            failures.append(f"{mirror}: {exc.reason}")
+            msg = f"{mirror}: {str(exc.reason)[:150]}"
+            print(f"[Overpass Proxy] {msg}")
+            failures.append(msg)
         except Exception as exc:
-            failures.append(f"{mirror}: {exc}")
+            msg = f"{mirror}: {type(exc).__name__}: {str(exc)[:150]}"
+            print(f"[Overpass Proxy] {msg}")
+            failures.append(msg)
 
         if index < len(mirrors) - 1:
-            time.sleep(0.25 + random.random() * 0.75)
+            delay = 0.5 + random.random() * 1.0
+            print(f"[Overpass Proxy] Waiting {delay:.1f}s before next mirror...")
+            time.sleep(delay)
 
+    error_summary = " | ".join(failures) if failures else "All mirrors failed (no error details)"
+    print(f"[Overpass Proxy] All mirrors exhausted. Errors: {error_summary}")
     raise HTTPException(
         status_code=502,
-        detail=f"Overpass unavailable after mirror retries: {' | '.join(failures)}",
+        detail=f"Overpass unavailable after mirror retries: {error_summary}",
     )
 
 
