@@ -597,9 +597,20 @@ export async function fetchAccessibleRoute(start, end, preferences = {}) {
     const distanceKm = Number(((payload.estimated_meters || payload.total_weight || 0) / 1000).toFixed(2));
     const durationMinutes = Math.max(1, Math.round(((payload.estimated_meters || payload.total_weight || 0) / 1000) / 4.5 * 60));
     const analyzedSegments = payload.analyzed_segments || [];
-    const accessibleSegments = analyzedSegments.filter((segment) => segment.accessible).length;
-    const accessibilityScore = analyzedSegments.length
-      ? Number(((accessibleSegments / analyzedSegments.length) * 5).toFixed(1))
+    
+    // Compute weighted-average accessibility score:
+    // Score = 5 * (sum of segment_weight * accessibility_score) / (sum of segment_weight)
+    // This uses the actual ML confidence scores, not binary classification.
+    let totalWeightedScore = 0;
+    let totalWeight = 0;
+    for (const segment of analyzedSegments) {
+      const weight = segment.segment_weight || 1.0;
+      const score = (segment.accessibility_score || 0.0) / 5.0; // normalize to [0,1]
+      totalWeightedScore += weight * score;
+      totalWeight += weight;
+    }
+    const accessibilityScore = totalWeight > 0
+      ? Number((5.0 * (totalWeightedScore / totalWeight)).toFixed(1))
       : 5.0;
 
     return {

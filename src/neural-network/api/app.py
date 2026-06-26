@@ -100,10 +100,17 @@ class RouteRequest(BaseModel):
 class RouteSegmentResult(BaseModel):
     segment_id: str
     accessible: bool
+    accessibility_score: float
     confidence: float
+    include_in_pathfinding: bool
     reasons: List[str]
     feature_counts: dict
+    sidewalk_count: int = 0
+    curb_ramp_count: int = 0
+    obstacle_count: int = 0
+    surface_defect_count: int = 0
     images_analyzed: int
+    segment_weight: float = 0.0
 
 
 class RouteResponse(BaseModel):
@@ -676,14 +683,22 @@ def _analyze_graph_segments(graph: dict, conf_thresh: float, iou_thresh: float,
         image_sources = edge.get("image_sources") or edge.get("images") or []
         if edge.get("accessible") is False:
             excluded_segments.append(segment_id)
+            segment_weight = float(edge.get("weight", 0.0))
             analyzed_segments.append(
                 RouteSegmentResult(
                     segment_id=segment_id,
                     accessible=False,
+                    accessibility_score=0.0,
                     confidence=1.0,
+                    include_in_pathfinding=False,
                     reasons=["Segment marked inaccessible before route planning"],
                     feature_counts={"sidewalk": 0, "curb_ramp": 0, "obstacle": 0, "surface_defect": 0},
+                    sidewalk_count=0,
+                    curb_ramp_count=0,
+                    obstacle_count=0,
+                    surface_defect_count=0,
                     images_analyzed=0,
+                    segment_weight=segment_weight,
                 )
             )
             continue
@@ -720,14 +735,22 @@ def _analyze_graph_segments(graph: dict, conf_thresh: float, iou_thresh: float,
             detections=segment_detections,
             image_metadata=image_metadata,
         )
+        segment_weight = float(edge.get("weight", 0.0))
         analyzed_segments.append(
             RouteSegmentResult(
                 segment_id=assessment.segment_id,
                 accessible=assessment.accessible,
+                accessibility_score=assessment.accessibility_score,
                 confidence=assessment.confidence,
+                include_in_pathfinding=assessment.include_in_pathfinding,
                 reasons=assessment.reasons,
                 feature_counts=assessment.feature_counts,
+                sidewalk_count=int(assessment.feature_counts.get("sidewalk", 0)),
+                curb_ramp_count=int(assessment.feature_counts.get("curb_ramp", 0)),
+                obstacle_count=int(assessment.feature_counts.get("obstacle", 0)),
+                surface_defect_count=int(assessment.feature_counts.get("surface_defect", 0)),
                 images_analyzed=images_analyzed,
+                segment_weight=segment_weight,
             )
         )
         if not assessment.include_in_pathfinding:
