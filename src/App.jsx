@@ -10,12 +10,12 @@ import Profile from './components/pages/Profile';
 import NotFound from './components/pages/NotFound';
 import './styles/App.css';
 
-function DashboardLayout({ children }) {
+function DashboardLayout({ children, mainContentClassName = 'main-content' }) {
   return (
     <div className="app">
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <Navigation />
-      <main id="main-content" className="main-content">
+      <main id="main-content" className={mainContentClassName}>
         {children}
       </main>
     </div>
@@ -43,7 +43,7 @@ function App() {
         <Route path="/onboarding" element={<Onboarding />} />
 
         {/* Main app — with navigation bar */}
-        <Route path="/dashboard" element={<DashboardLayout><Map /></DashboardLayout>} />
+        <Route path="/dashboard" element={<DashboardLayout mainContentClassName="main-content map-main-content"><Map /></DashboardLayout>} />
         <Route path="/profile" element={<DashboardLayout><Profile /></DashboardLayout>} />
 
         {/* Legacy redirects */}
@@ -51,7 +51,7 @@ function App() {
         <Route path="/home" element={<Navigate to="/dashboard" replace />} />
 
         {/* 404 */}
-        <Route path="*" element={<NotFound />} />
+        <Route path="*" element={<NotFound />} />     
       </Routes>
     </Router>
   );

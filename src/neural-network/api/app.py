@@ -95,6 +95,7 @@ class RouteRequest(BaseModel):
     target: str
     excluded_segments: Optional[List[str]] = None
     analyze_segments: bool = True
+    preferences: Optional[Dict[str, Any]] = None
 
 
 class RouteSegmentResult(BaseModel):
@@ -672,8 +673,65 @@ def _coordinates_for_path(graph: dict, nodes: List[str]) -> List[List[float]]:
     return coordinates
 
 
+def _path_distance_meters(graph: dict, nodes: List[str]) -> Optional[float]:
+    if len(nodes) < 2:
+        return 0.0
+
+    node_lookup = {node["id"]: node for node in graph.get("nodes", [])}
+    total_meters = 0.0
+    for idx in range(len(nodes) - 1):
+        current = node_lookup.get(nodes[idx])
+        nxt = node_lookup.get(nodes[idx + 1])
+        if not current or not nxt:
+            return None
+
+        current_lat_lng = _get_node_lat_lng(current)
+        next_lat_lng = _get_node_lat_lng(nxt)
+        if not current_lat_lng or not next_lat_lng:
+            return None
+
+        total_meters += _haversine_meters(current_lat_lng, next_lat_lng)
+
+    return total_meters
+
+
+def _graph_with_ml_penalties(
+    graph: dict,
+    analyzed_segments: List[RouteSegmentResult],
+    excluded_segments: List[str],
+    penalty_lambda: float,
+) -> dict:
+    if penalty_lambda <= 0:
+        return graph
+
+    excluded_set = set(excluded_segments)
+    score_by_segment: Dict[str, float] = {}
+    for segment in analyzed_segments:
+        if segment.segment_id in excluded_set:
+            continue
+        score_by_segment[segment.segment_id] = max(0.0, min(1.0, float(segment.accessibility_score)))
+
+    if not score_by_segment:
+        return graph
+
+    weighted_graph = dict(graph)
+    weighted_edges: List[dict] = []
+    for edge in graph.get("edges", []):
+        edge_copy = dict(edge)
+        segment_id = str(edge_copy.get("segment_id") or f"{edge_copy.get('u')}-{edge_copy.get('v')}")
+        score = score_by_segment.get(segment_id)
+        if score is not None and segment_id not in excluded_set:
+            base_weight = float(edge_copy.get("weight", 1.0))
+            ml_penalty = 1.0 + penalty_lambda * (1.0 - score)
+            edge_copy["weight"] = base_weight * ml_penalty
+        weighted_edges.append(edge_copy)
+
+    weighted_graph["edges"] = weighted_edges
+    return weighted_graph
+
+
 def _analyze_graph_segments(graph: dict, conf_thresh: float, iou_thresh: float,
-                            topk_per_level: int) -> tuple[List[str], List[RouteSegmentResult], List[str]]:
+                            topk_per_level: int, preferences: Optional[Dict[str, Any]] = None) -> tuple[List[str], List[RouteSegmentResult], List[str]]:
     excluded_segments: List[str] = []
     analyzed_segments: List[RouteSegmentResult] = []
     warnings: List[str] = []
@@ -734,6 +792,7 @@ def _analyze_graph_segments(graph: dict, conf_thresh: float, iou_thresh: float,
             segment_id=segment_id,
             detections=segment_detections,
             image_metadata=image_metadata,
+            preferences=preferences,
         )
         segment_weight = float(edge.get("weight", 0.0))
         analyzed_segments.append(
@@ -893,13 +952,21 @@ async def compute_route(request: RouteRequest):
                 conf_thresh,
                 iou_thresh,
                 topk_per_level,
+                request.preferences,
             )
             excluded_segments.extend(extra_excluded)
 
     # Deduplicate while keeping stable order.
     excluded_segments = list(dict.fromkeys(excluded_segments))
 
-    result = compute_shortest_path(request.graph, request.source, request.target, excluded_segments=excluded_segments)
+    penalty_lambda = float(os.environ.get("ML_SOFT_PENALTY_LAMBDA", "1.0"))
+    penalized_graph = _graph_with_ml_penalties(
+        request.graph,
+        analyzed_segments,
+        excluded_segments,
+        penalty_lambda=penalty_lambda,
+    )
+    result = compute_shortest_path(penalized_graph, request.source, request.target, excluded_segments=excluded_segments)
     if result is None:
         raise HTTPException(
             status_code=404,
@@ -910,10 +977,13 @@ async def compute_route(request: RouteRequest):
             },
         )
     nodes, total = result
+    estimated_meters = _path_distance_meters(request.graph, nodes)
+    if estimated_meters is None:
+        estimated_meters = total
     return RouteResponse(
         nodes=nodes,
         total_weight=total,
-        estimated_meters=total,
+        estimated_meters=estimated_meters,
         coordinates=_coordinates_for_path(request.graph, nodes),
         excluded_segments=excluded_segments,
         analyzed_segments=analyzed_segments,

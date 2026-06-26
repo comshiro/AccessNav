@@ -47,7 +47,23 @@ class YoloDetSegDataset(Dataset):
         resized = cv2.resize(img, (nw, nh), cv2.INTER_LINEAR)
         canvas = np.zeros((s, s, 3), dtype=np.uint8)
         canvas[:nh, :nw] = resized
-        return canvas
+        return canvas, nh, nw
+
+    def _remap_boxes_to_canvas(self, boxes: torch.Tensor, nh: int, nw: int) -> torch.Tensor:
+        """Map YOLO-normalized boxes from original image space to padded square canvas space."""
+        if boxes.numel() == 0:
+            return boxes
+
+        s = float(self.img_size)
+        sx = float(nw) / s
+        sy = float(nh) / s
+
+        remapped = boxes.clone()
+        remapped[:, 0] = remapped[:, 0] * sx  # cx
+        remapped[:, 1] = remapped[:, 1] * sy  # cy
+        remapped[:, 2] = remapped[:, 2] * sx  # w
+        remapped[:, 3] = remapped[:, 3] * sy  # h
+        return remapped.clamp_(0.0, 1.0)
 
     def _load_labels(self, img_path):
         lab = self.lab_dir / (img_path.stem + ".txt")
@@ -68,13 +84,15 @@ class YoloDetSegDataset(Dataset):
 
     def __getitem__(self, idx):
         p = self.img_paths[idx]
+        nh = nw = self.img_size
         try:
             img = self._read(p)
-            img = self._resize_pad(img)
+            img, nh, nw = self._resize_pad(img)
         except Exception as e:
             print(f"[WARN] Skipping {p}: {e}")
             img = self._blank()
         boxes, classes = self._load_labels(p)
+        boxes = self._remap_boxes_to_canvas(boxes, nh, nw)
         img = torch.from_numpy(img).permute(2,0,1).float() / 255.0
         return {
             "image": img,

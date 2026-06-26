@@ -274,6 +274,22 @@ function jitteredMirrorDelayMs(attemptIndex = 0) {
   return OVERPASS_MIRROR_DELAY_BASE_MS + attemptIndex * 250 + jitter;
 }
 
+function buildSegmentScoreWeights(preferences = {}) {
+  const explicitWeights = preferences.segmentScoreWeights || preferences.segment_score_weights;
+  if (explicitWeights) {
+    return explicitWeights;
+  }
+
+  const caresAboutRamps = Boolean(preferences.stepFreeOnly || preferences.preferRamps || preferences.avoidStairs);
+
+  return {
+    sidewalk_confidence: caresAboutRamps ? 0.3 : 0.5,
+    sidewalk_coverage: caresAboutRamps ? 0.2 : 0.3,
+    curb_ramp_confidence: caresAboutRamps ? 0.5 : 0.2,
+    critical_penalty: preferences.criticalPenaltyWeight ?? preferences.critical_penalty_weight ?? 1.0,
+  };
+}
+
 function overpassToGraph(payload, start, end, preferences = {}, segmentImages = {}) {
   const nodesById = new Map();
   const ways = [];
@@ -478,10 +494,6 @@ export async function fetchNearbyAccessibilityMarkers(location, filters = {}) {
 
   const [lat, lng] = location;
 
-  // Mock data - In production, this would query:
-  // 1. Backend API for community-verified accessibility reviews
-  // 2. Overpass API for OSM accessibility tags (wheelchair=yes, etc.)
-  // 3. Cached local data for offline support
   const allMarkers = [
     {
       id: 'marker-1',
@@ -584,6 +596,13 @@ export async function fetchAccessibleRoute(start, end, preferences = {}) {
         target: 'end',
         excluded_segments: preferences.excludedSegments || [],
         analyze_segments: true,
+        preferences: {
+          stepFreeOnly: preferences.stepFreeOnly || false,
+          avoidStairs: preferences.avoidStairs || false,
+          preferRamps: preferences.preferRamps || false,
+          criticalPenaltyWeight: preferences.criticalPenaltyWeight,
+          segment_score_weights: buildSegmentScoreWeights(preferences),
+        },
       }),
     });
 
@@ -597,15 +616,12 @@ export async function fetchAccessibleRoute(start, end, preferences = {}) {
     const distanceKm = Number(((payload.estimated_meters || payload.total_weight || 0) / 1000).toFixed(2));
     const durationMinutes = Math.max(1, Math.round(((payload.estimated_meters || payload.total_weight || 0) / 1000) / 4.5 * 60));
     const analyzedSegments = payload.analyzed_segments || [];
-    
-    // Compute weighted-average accessibility score:
-    // Score = 5 * (sum of segment_weight * accessibility_score) / (sum of segment_weight)
-    // This uses the actual ML confidence scores, not binary classification.
+
     let totalWeightedScore = 0;
     let totalWeight = 0;
     for (const segment of analyzedSegments) {
       const weight = segment.segment_weight || 1.0;
-      const score = (segment.accessibility_score || 0.0) / 5.0; // normalize to [0,1]
+      const score = segment.accessibility_score || 0.0; // in [0,1] from backend
       totalWeightedScore += weight * score;
       totalWeight += weight;
     }

@@ -18,6 +18,11 @@
   outline-offset: 2px;
 }
 
+/* Keep zoom controls below fixed filter rail on desktop */
+.map-view-container .leaflet-top {
+  top: 0;
+}
+
 /* Custom marker icons */
 .custom-icon {
   background: transparent;
@@ -197,6 +202,10 @@
 
 /* Responsive adjustments */
 @media (max-width: 768px) {
+  .map-view-container .leaflet-top {
+    top: 0;
+  }
+
   .locate-button {
     bottom: 80px;
     right: 16px;

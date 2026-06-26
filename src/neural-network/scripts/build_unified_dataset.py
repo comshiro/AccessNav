@@ -9,13 +9,13 @@ Sources handled:
   2. RampNet crop model       -> already perspective crops, parse bbox from filename
   3. PS Tagger zips           -> extract crops + convert CSV point to centre-bbox
   4. PS Validator datasets    -> image-folder crops, derive bbox = full-image
-  5. Cityscapes               -> already YOLO, copy across
+    5. Cityscapes               -> build pavement-only labels from gtFine polygons
 
 Class mapping (unified):
-  0 = sidewalk       (Cityscapes class 0)
-  1 = obstacle       (Cityscapes class 1, PS Tagger Obstacle, Validator obstacle)
+    0 = sidewalk / pavement
+    1 = obstacle       (PS Tagger Obstacle, Validator obstacle)
   2 = curb_ramp      (RampNet, PS Tagger CurbRamp, Validator curbramp)
-  3 = surface_defect (Cityscapes class 3 if present, PS Tagger SurfaceProblem, Validator surfaceproblem)
+    3 = surface_defect (PS Tagger SurfaceProblem, Validator surfaceproblem)
 
 Usage:
   python scripts/build_unified_dataset.py [--dry-run]
@@ -39,7 +39,7 @@ except ImportError:
     sys.exit(1)
 
 # ── Paths ──────────────────────────────────────────────────────────────────
-REPO_ROOT      = Path(__file__).resolve().parents[2]          # e:\AccessNav
+REPO_ROOT      = Path(__file__).resolve().parents[3]          # e:\AccessNav
 NN_ROOT        = Path(__file__).resolve().parents[1]          # src/neural-network
 OUT_DIR        = NN_ROOT / "data" / "unified"
 ORIG_DIR       = NN_ROOT / "data" / "unified" / "labels_original"
@@ -466,41 +466,89 @@ def process_validator(writer: DatasetWriter, source_key: str, cls_id: int, tag: 
 
 
 def process_cityscapes(writer: DatasetWriter):
-    """Copy Cityscapes YOLO data — already correct format, classes 0 & 1 only."""
-    src = SOURCES["cityscapes"]
-    if not src.exists():
-        print(f"  [SKIP] {src} not found")
-        return
+    """Build pavement-only Cityscapes labels from official gtFine polygons.
+
+    Output schema for Cityscapes in this project:
+      - Keep only polygons with label "sidewalk"
+      - Map all kept boxes to unified class 0 (pavement)
+    """
+    gt_root = REPO_ROOT / "gtFine_trainvaltest" / "gtFine"
+    left_root = REPO_ROOT / "leftImg8bit_trainvaltest" / "leftImg8bit"
+    legacy_root = SOURCES["cityscapes"] / "images"
     orig_bak = ORIG_DIR / "cityscapes"
     orig_bak.mkdir(parents=True, exist_ok=True)
 
+    if not gt_root.exists():
+        print(f"  [SKIP] {gt_root} not found")
+        return
+
     for split in ("train", "val"):
-        img_dir = src / "images" / split
-        lbl_dir = src / "labels" / split
-        if not img_dir.exists():
+        split_dir = gt_root / split
+        if not split_dir.exists():
             continue
-        for img_p in img_dir.iterdir():
-            if img_p.suffix.lower() not in VALID_IMG:
-                continue
-            lbl_p = lbl_dir / (img_p.stem + ".txt")
-            if not lbl_p.exists():
+
+        for city_dir in split_dir.iterdir():
+            if not city_dir.is_dir():
                 continue
 
-            label_lines = [l.strip() for l in lbl_p.read_text().splitlines() if l.strip()]
+            for poly_json in city_dir.glob("*_gtFine_polygons.json"):
+                try:
+                    data = json.loads(poly_json.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
 
-            if writer.dry_run:
-                writer.write(None, label_lines, f"cityscapes_{img_p.stem}", "cityscapes")
-                continue
+                img_w = float(data.get("imgWidth", 0))
+                img_h = float(data.get("imgHeight", 0))
+                if img_w <= 0 or img_h <= 0:
+                    continue
 
-            # Back up
-            shutil.copy2(lbl_p, orig_bak / lbl_p.name)
+                label_lines: list[str] = []
+                for obj in data.get("objects", []):
+                    if obj.get("label") != "sidewalk":
+                        continue
+                    pts = obj.get("polygon", [])
+                    if len(pts) < 3:
+                        continue
 
-            try:
-                img = Image.open(img_p)
-            except Exception:
-                continue
+                    norm_pts = []
+                    for p in pts:
+                        if len(p) != 2:
+                            continue
+                        x = max(0.0, min(1.0, float(p[0]) / img_w))
+                        y = max(0.0, min(1.0, float(p[1]) / img_h))
+                        norm_pts.append([x, y])
 
-            writer.write(img, label_lines, f"cityscapes_{img_p.stem}", "cityscapes")
+                    if len(norm_pts) < 3:
+                        continue
+
+                    cx, cy, w, h = _pts_to_yolo_box(norm_pts, pad=0.0)
+                    if w <= 0.0 or h <= 0.0:
+                        continue
+                    label_lines.append(f"0 {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}")
+
+                if not label_lines:
+                    continue
+
+                stem_base = poly_json.stem.replace("_gtFine_polygons", "")
+                img_name = f"{stem_base}_leftImg8bit.png"
+                img_raw = left_root / split / city_dir.name / img_name
+                img_legacy = legacy_root / split / img_name
+                img_p = img_raw if img_raw.exists() else img_legacy
+                if not img_p.exists():
+                    continue
+
+                if writer.dry_run:
+                    writer.write(None, label_lines, f"cityscapes_{stem_base}_leftImg8bit", "cityscapes")
+                    continue
+
+                try:
+                    img = Image.open(img_p)
+                except Exception:
+                    continue
+
+                backup_name = f"{city_dir.name}_{stem_base}.json"
+                shutil.copy2(poly_json, orig_bak / backup_name)
+                writer.write(img, label_lines, f"cityscapes_{stem_base}_leftImg8bit", "cityscapes")
 
 
 # ── Main ───────────────────────────────────────────────────────────────────
@@ -511,6 +559,8 @@ def main():
                     help="Count what would be produced without writing files")
     ap.add_argument("--skip-rampnet-panos", action="store_true",
                     help="Skip the slow full-panorama crop step")
+    ap.add_argument("--skip-validator", action="store_true",
+                    help="Skip validator datasets (curbramp, obstacle, surfaceproblem)")
     args = ap.parse_args()
 
     if not args.dry_run:
@@ -530,14 +580,17 @@ def main():
     print("Processing PS Tagger zips …")
     process_ps_tagger_zips(writer)
 
-    print("Processing PS Validator – curb ramp …")
-    process_validator(writer, "validator_curb", cls_id=2, tag="validator_curbramp")
+    if not args.skip_validator:
+        print("Processing PS Validator – curb ramp …")
+        process_validator(writer, "validator_curb", cls_id=2, tag="validator_curbramp")
 
-    print("Processing PS Validator – obstacle …")
-    process_validator(writer, "validator_obs", cls_id=1, tag="validator_obstacle")
+        print("Processing PS Validator – obstacle …")
+        process_validator(writer, "validator_obs", cls_id=1, tag="validator_obstacle")
 
-    print("Processing PS Validator – surface problem …")
-    process_validator(writer, "validator_surf", cls_id=3, tag="validator_surfaceproblem")
+        print("Processing PS Validator – surface problem …")
+        process_validator(writer, "validator_surf", cls_id=3, tag="validator_surfaceproblem")
+    else:
+        print("[SKIP] PS Validator datasets (--skip-validator)")
 
     if not args.skip_rampnet_panos:
         print("Processing RampNet full panoramas (cropping patches) …")

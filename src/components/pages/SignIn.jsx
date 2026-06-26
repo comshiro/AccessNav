@@ -19,7 +19,9 @@ export default function SignIn() {
       navigate('/dashboard');
     } catch (err) {
       console.info('[SignIn] Google sign-in failed', { message: err?.message });
-      setError(err.message || 'Failed to sign in with Google');
+      if (err?.code !== 'auth/popup-closed-by-user') {
+        setError(err.message || 'Failed to sign in with Google');
+      }
     } finally {
       setIsLoading(false);
     }

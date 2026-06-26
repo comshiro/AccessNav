@@ -40,7 +40,42 @@ function MapController({ center, onLocationFound, onMapClick, routeCoordinates, 
     } else if (center) {
       map.setView(center, map.getZoom());
     }
+
+    // Leaflet can render black/blank areas when container size changes.
+    window.requestAnimationFrame(() => {
+      map.invalidateSize({ pan: false, debounceMoveend: true });
+    });
   }, [center, map, routeCoordinates, userLocation]);
+
+  useEffect(() => {
+    const container = map.getContainer();
+    if (!container) {
+      return undefined;
+    }
+
+    const invalidate = () => {
+      map.invalidateSize({ pan: false, debounceMoveend: true });
+    };
+
+    // Give CSS layout a moment to settle on mount.
+    const timer = window.setTimeout(invalidate, 120);
+
+    let resizeObserver;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => invalidate());
+      resizeObserver.observe(container);
+    }
+
+    window.addEventListener('resize', invalidate);
+
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', invalidate);
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+      }
+    };
+  }, [map]);
 
   useMapEvents({
     locationfound(e) {
