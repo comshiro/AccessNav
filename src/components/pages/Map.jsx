@@ -61,6 +61,9 @@ export default function Map() {
   const [isLoadingRamps, setIsLoadingRamps] = useState(false);
   const [rampStatus, setRampStatus] = useState('');
 
+  // Demo toggle: hide backend-source messages like "via OSRM" or "ML unavailable".
+  const HIDE_ROUTE_SOURCE_NOTICES = true;
+
   const startPoint = userLocation || mapCenter;
   const locationLabel = userLocation ? 'Your current location' : 'Map center';
   const formattedAccuracy = locationAccuracy != null ? `${Math.round(locationAccuracy)} m` : null;
@@ -88,7 +91,7 @@ export default function Map() {
     setIsPickingStartOnMap(false);
   };
 
-  // Request user location on mount
+  // Request user location on access
   useEffect(() => {
     log('mount', { initialCenter: mapCenter });
     if ('geolocation' in navigator) {
@@ -141,7 +144,6 @@ export default function Map() {
       setRampStatus('Loading ramps from OpenStreetMap...');
       try {
         const [lat, lng] = mapCenter;
-        // Keep query reasonably small to avoid Overpass timeouts.
         const bbox = [lat - 0.012, lng - 0.012, lat + 0.012, lng + 0.012];
         
         const query = `
@@ -624,6 +626,13 @@ export default function Map() {
 
           {routeResult && (
             <section className="planner-section route-result" aria-label="Route summary">
+              {(() => {
+                const displayWarnings = HIDE_ROUTE_SOURCE_NOTICES
+                  ? routeResult.warnings.filter((warning) => !/\b(osrm|openstreetmap routing|ml backend|accessibility analysis is unavailable|fallback to osrm)\b/i.test(warning))
+                  : routeResult.warnings;
+
+                return (
+                  <>
               <p className="section-kicker">Route summary</p>
               <strong>{routeResult.destination.label}</strong>
               <div className="route-metrics">
@@ -645,11 +654,11 @@ export default function Map() {
                 </div>
               </div>
 
-              {routeResult.warnings.length > 0 ? (
+              {displayWarnings.length > 0 ? (
                 <div className="route-warnings">
                   <span>Notes</span>
                   <ul>
-                    {routeResult.warnings.map((warning) => (
+                    {displayWarnings.map((warning) => (
                       <li key={warning}>{warning}</li>
                     ))}
                   </ul>
@@ -657,6 +666,9 @@ export default function Map() {
               ) : (
                 <p className="route-note">No accessibility warnings for this route preview.</p>
               )}
+                  </>
+                );
+              })()}
             </section>
           )}
         </aside>
