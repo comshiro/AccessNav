@@ -51,7 +51,14 @@ function prefsToFlat(preferences) {
 function applyFlatPrefs(flat) {
   try {
     const existing = JSON.parse(localStorage.getItem('accessnav_prefs') || '{}');
-    localStorage.setItem('accessnav_prefs', JSON.stringify({ ...existing, ...flat }));
+    const nextPrefs = { ...existing, ...flat };
+
+    // Keep storage clean: remove dyslexia flag when disabled.
+    if (flat.dyslexiaFont === false) {
+      delete nextPrefs.dyslexiaFont;
+    }
+
+    localStorage.setItem('accessnav_prefs', JSON.stringify(nextPrefs));
   } catch {}
   if (flat.dyslexiaFont !== undefined) {
     document.body.classList.toggle('dyslexia-mode', flat.dyslexiaFont);

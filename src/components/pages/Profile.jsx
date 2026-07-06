@@ -42,7 +42,6 @@ export default function Profile() {
 
   useEffect(() => {
     getUserPreferences().then(data => {
-      // data may be nested (Firestore shape) or flat (default)
       const flat = data.mobility !== undefined ? flatPrefsFromFirestore(data) : { ...defaultPrefs, ...data };
       setPrefs(p => ({ ...p, ...flat }));
     }).finally(() => setLoading(false));
@@ -53,6 +52,15 @@ export default function Profile() {
     console.info('[Profile] Toggle preference', { key, nextValue: next[key] });
     if (key === 'dyslexiaFont') {
       document.body.classList.toggle('dyslexia-mode', next.dyslexiaFont);
+      try {
+        const existing = JSON.parse(localStorage.getItem('accessnav_prefs') || '{}');
+        if (next.dyslexiaFont) {
+          localStorage.setItem('accessnav_prefs', JSON.stringify({ ...existing, dyslexiaFont: true }));
+        } else {
+          delete existing.dyslexiaFont;
+          localStorage.setItem('accessnav_prefs', JSON.stringify(existing));
+        }
+      } catch {}
     }
     return next;
   });

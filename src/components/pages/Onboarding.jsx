@@ -82,7 +82,6 @@ export default function Onboarding() {
       } catch (error) {
         console.error('Error saving preferences:', error);
         console.info('[Onboarding] Save failed, navigating anyway', { message: error?.message });
-        // Navigate anyway, preferences can be updated later
         navigate('/dashboard');
       }
     }
@@ -90,7 +89,7 @@ export default function Onboarding() {
 
   const handleSkip = async () => {
     console.info('[Onboarding] Skip clicked at step', currentStep);
-    // Save whatever preferences were selected
+    // Save selected preferences
     try {
       await saveUserPreferences(preferences);
     } catch (error) {
@@ -116,6 +115,15 @@ export default function Onboarding() {
         // Live-preview dyslexia font during onboarding
         if (field === 'dyslexia') {
           document.body.classList.toggle('dyslexia-mode', next.dyslexia);
+          try {
+            const existing = JSON.parse(localStorage.getItem('accessnav_prefs') || '{}');
+            if (next.dyslexia) {
+              localStorage.setItem('accessnav_prefs', JSON.stringify({ ...existing, dyslexiaFont: true }));
+            } else {
+              delete existing.dyslexiaFont;
+              localStorage.setItem('accessnav_prefs', JSON.stringify(existing));
+            }
+          } catch {}
         }
         return next;
       });
