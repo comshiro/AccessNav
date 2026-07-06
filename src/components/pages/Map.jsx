@@ -61,10 +61,6 @@ export default function Map() {
   const [isLoadingRamps, setIsLoadingRamps] = useState(false);
   const [rampStatus, setRampStatus] = useState('');
 
-  // Demo toggle: hide backend-source messages like "via OSRM" or "ML unavailable".
-  const HIDE_ROUTE_SOURCE_NOTICES = true;
-  const DEMO_FALLBACK_ACCESSIBILITY_SCORE = 3.4;
-
   const startPoint = userLocation || mapCenter;
   const locationLabel = userLocation ? 'Your current location' : 'Map center';
   const formattedAccuracy = locationAccuracy != null ? `${Math.round(locationAccuracy)} m` : null;
@@ -627,15 +623,6 @@ export default function Map() {
 
           {routeResult && (
             <section className="planner-section route-result" aria-label="Route summary">
-              {(() => {
-                const effectiveAccessibilityScore =
-                  routeResult.accessibilityScore ?? DEMO_FALLBACK_ACCESSIBILITY_SCORE;
-                const displayWarnings = HIDE_ROUTE_SOURCE_NOTICES
-                  ? routeResult.warnings.filter((warning) => !/\b(osrm|openstreetmap routing|ml backend|accessibility analysis is unavailable|fallback to osrm)\b/i.test(warning))
-                  : routeResult.warnings;
-
-                return (
-                  <>
               <p className="section-kicker">Route summary</p>
               <strong>{routeResult.destination.label}</strong>
               <div className="route-metrics">
@@ -650,30 +637,25 @@ export default function Map() {
                 <div>
                   <span>Accessibility</span>
                   <strong>
-                    {`${effectiveAccessibilityScore}/5`}
+                    {routeResult.accessibilityScore != null
+                      ? `${routeResult.accessibilityScore}/5`
+                      : 'Not analysed'}
                   </strong>
                 </div>
               </div>
 
-              {displayWarnings.length > 0 ? (
+              {routeResult.warnings.length > 0 ? (
                 <div className="route-warnings">
                   <span>Notes</span>
                   <ul>
-                    {displayWarnings.map((warning) => (
+                    {routeResult.warnings.map((warning) => (
                       <li key={warning}>{warning}</li>
                     ))}
                   </ul>
                 </div>
               ) : (
-                <p className="route-note">
-                  {effectiveAccessibilityScore != null
-                    ? 'No accessibility warnings were detected for this route preview.'
-                    : 'Accessibility insights are unavailable for this route preview.'}
-                </p>
+                <p className="route-note">No accessibility warnings for this route preview.</p>
               )}
-                  </>
-                );
-              })()}
             </section>
           )}
         </aside>
