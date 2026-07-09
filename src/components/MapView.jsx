@@ -4,7 +4,6 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import './MapView.css';
 
-// Fix for default marker icons in Leaflet with Vite
 delete L.Icon.Default.prototype._getIconUrl;
 L.Icon.Default.mergeOptions({
   iconRetinaUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png',
@@ -31,7 +30,6 @@ const createAccessibleIcon = (type, color) => {
 function MapController({ center, onLocationFound, onMapClick, routeCoordinates, userLocation }) {
   const map = useMap();
 
-  // Single effect with priority: route bounds > user location > generic center
   useEffect(() => {
     if (routeCoordinates && routeCoordinates.length > 1) {
       map.fitBounds(routeCoordinates, { padding: [40, 40] });
@@ -41,7 +39,6 @@ function MapController({ center, onLocationFound, onMapClick, routeCoordinates, 
       map.setView(center, map.getZoom());
     }
 
-    // Leaflet can render black/blank areas when container size changes.
     window.requestAnimationFrame(() => {
       map.invalidateSize({ pan: false, debounceMoveend: true });
     });
@@ -57,7 +54,6 @@ function MapController({ center, onLocationFound, onMapClick, routeCoordinates, 
       map.invalidateSize({ pan: false, debounceMoveend: true });
     };
 
-    // Give CSS layout a moment to settle on mount.
     const timer = window.setTimeout(invalidate, 120);
 
     let resizeObserver;

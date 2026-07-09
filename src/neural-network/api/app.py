@@ -19,7 +19,6 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-# Add parent directory to path for imports
 sys.path.append(str(Path(__file__).parent.parent))
 
 from models.yolo import YOLOSegModel
@@ -41,7 +40,6 @@ else:
 
 allow_credentials = "*" not in allowed_origins
 
-# CORS middleware for frontend access
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
@@ -50,7 +48,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Response models
 class Detection(BaseModel):
     class_name: str
     confidence: float
@@ -135,7 +132,6 @@ class OverpassProxyRequest(BaseModel):
     query: str
     preferred_url: Optional[str] = None
 
-# Global model instance
 model = None
 device = None
 class_names = ["sidewalk", "obstacle", "curb_ramp", "surface_defect"]
@@ -475,8 +471,7 @@ def _decode_detections(preds: dict, proto: Optional[torch.Tensor], img_size: int
             indexing="ij",
         )
         tx, ty, tw, th = box[0], box[1], box[2], box[3]
-        # tx, ty are sigmoid-activated in the head (offset within cell, [0,1])
-        # tw, th are raw logits — apply exp() to decode into stride-space widths/heights
+        
         cx = (xs + tx).float() * stride
         cy = (ys + ty).float() * stride
         bw = (torch.exp(tw) * stride).clamp(min=1e-3, max=img_size * 4)
@@ -525,7 +520,6 @@ def _decode_detections(preds: dict, proto: Optional[torch.Tensor], img_size: int
     classes = torch.cat(all_classes, dim=0)
     coeffs = torch.cat(all_coeffs, dim=0)
 
-    # Class-aware NMS without extra dependencies.
     keep_indices = []
     for class_id in torch.unique(classes):
         class_mask = classes == class_id
@@ -560,17 +554,14 @@ def _decode_detections(preds: dict, proto: Optional[torch.Tensor], img_size: int
     scale = min(img_size / orig_h, img_size / orig_w)
     proto_map = proto[0] if proto is not None and proto.ndim == 4 else None
     has_masks = proto_map is not None and proto_map.shape[0] == coeffs.shape[1]
-    # Horizon cutoff: discard detections whose centre is in the top 45% of the
-    # image.  In a Street View frame the ground plane (sidewalks, obstacles,
-    # surface defects) always lives in the lower half; the upper portion is sky,
-    # building facades and tree canopies — common sources of false positives.
+
     horizon_cutoff = img_size * 0.45
     detections: List[Detection] = []
     for idx in keep_indices:
         x1, y1, x2, y2 = boxes[idx].tolist()
         cy_scaled = (y1 + y2) / 2.0
         if cy_scaled < horizon_cutoff:
-            continue  # above horizon — skip
+            continue  
         x1 = max(0.0, min(orig_w, x1 / scale))
         y1 = max(0.0, min(orig_h, y1 / scale))
         x2 = max(0.0, min(orig_w, x2 / scale))
@@ -956,7 +947,6 @@ async def compute_route(request: RouteRequest):
             )
             excluded_segments.extend(extra_excluded)
 
-    # Deduplicate while keeping stable order.
     excluded_segments = list(dict.fromkeys(excluded_segments))
 
     penalty_lambda = float(os.environ.get("ML_SOFT_PENALTY_LAMBDA", "1.0"))

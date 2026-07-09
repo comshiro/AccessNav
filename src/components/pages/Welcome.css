@@ -189,7 +189,6 @@
   }
 }
 
-/* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
   .slide {
     animation: none;

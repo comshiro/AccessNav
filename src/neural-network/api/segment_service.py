@@ -108,8 +108,7 @@ def assess_segment_accessibility(
 
     sidewalk_coverage = float(image_metadata.get("sidewalk_coverage", 0.0) or 0.0)
 
-    # Keep obstacle-related penalties conservative and confidence-weighted to
-    # reduce impact from known false positives while still incorporating risk.
+    
     obstacle_penalty = (
         feature_counts["obstacle"]
         * OBSTACLE_PENALTY_PER_DETECTION
@@ -122,8 +121,7 @@ def assess_segment_accessibility(
     )
     critical_penalty = min(CRITICAL_PENALTY_CAP, obstacle_penalty + surface_defect_penalty)
 
-    # Final score includes positive accessibility evidence minus obstacle risk.
-    # The weights are preference-aware, but the score still stays in [0, 1].
+  
     base_score = max(0.0, min(1.0,
         sidewalk_confidence * score_weights["sidewalk_confidence"]
         + min(sidewalk_coverage, 1.0) * score_weights["sidewalk_coverage"]

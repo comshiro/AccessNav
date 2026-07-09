@@ -199,7 +199,6 @@
   }
 }
 
-/* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
   .submit-btn:hover {
     transform: none;

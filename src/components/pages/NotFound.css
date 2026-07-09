@@ -154,7 +154,6 @@
   }
 }
 
-/* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
   .btn-primary:hover {
     transform: none;

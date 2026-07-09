@@ -24,7 +24,6 @@ def bbox_decode(tbox, x_idx, y_idx, stride, H, W, device, is_prediction=False):
         w = torch.exp(tbox[:, 2]) * stride
         h = torch.exp(tbox[:, 3]) * stride
     else:
-        # Ground truth already in stride-space
         w = tbox[:, 2] * stride
         h = tbox[:, 3] * stride
     
@@ -189,7 +188,7 @@ class DetectionSegLoss(nn.Module):
             K = b_idx.shape[0]
             mask_loss_sum = torch.tensor(0., device=device)
             valid_masks = 0
-            # Cast to float32 to avoid fp16 overflow in the einsum (128x128 x 32 coeffs)
+
             proto_f32 = proto.float()
             for k in range(K):
                 b = b_idx[k].item()
@@ -205,9 +204,7 @@ class DetectionSegLoss(nn.Module):
                 y2 = int((target_xyxy[k, 3] * sy).clamp(0, Hp).item())
                 if x2 <= x1 or y2 <= y1:
                     continue
-                # Box-supervised BCE over the full proto map:
-                # GT = 1 inside bbox, 0 outside. This gives both foreground AND
-                # background gradients, so the prototypes learn actual boundaries.
+              
                 gt_mask = torch.zeros(Hp, Wp, device=device, dtype=torch.float32)
                 gt_mask[y1:y2, x1:x2] = 1.0
                 mask_loss_sum = mask_loss_sum + F.binary_cross_entropy_with_logits(
@@ -232,7 +229,6 @@ class DetectionSegLoss(nn.Module):
             total_cls_loss = bg_cls_loss * self.cls_weight
             total = total_cls_loss
         else:
-            # Losses already weighted per-level, just average across levels
             total = (total_box_loss + total_cls_loss + total_mask_loss) / count
 
         return total, {

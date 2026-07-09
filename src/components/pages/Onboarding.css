@@ -207,7 +207,6 @@
   }
 }
 
-/* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
   .preference-card:hover {
     transform: none;
