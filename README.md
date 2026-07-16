@@ -1,69 +1,91 @@
-# AccessNav Deployment (Heroku)
+# AccessNav
 
-This project now includes Heroku configuration for the ML backend (FastAPI + PyTorch). The backend is required for full route analysis.
+AccessNav is an accessibility-first route planning app that combines a React frontend, OpenStreetMap-based routing, and a PyTorch/FastAPI analysis backend. It is designed to help users choose routes with accessibility preferences such as avoiding stairs, preferring ramps, and checking route quality before they travel.
 
-## Files Added For Heroku
+## Highlights
 
-- `Procfile`: starts FastAPI with Uvicorn from the neural-network folder.
-- `.python-version`: sets Python major runtime for Heroku.
-- `requirements.txt` (repo root): points Heroku to API dependencies.
-- `.slugignore`: excludes large training/data folders from slug upload.
+- Accessible route planning with start/destination search and map picking
+- Keyboard-friendly UI with skip links, focus states, and screen-reader labels
+- Accessibility preferences for mobility, vision, hearing, cognitive, and transport needs
+- OpenStreetMap / Overpass route graph construction with OSRM fallback when needed
+- ML-backed route analysis with a custom PyTorch segmentation pipeline
+- Firebase authentication and user preference persistence
 
-## 1. Create Heroku App (Backend)
+## Tech Stack
 
-```bash
-heroku login
-heroku create accessnav-ml-api
-heroku buildpacks:clear -a accessnav-ml-api
-heroku buildpacks:add heroku/python -a accessnav-ml-api
+- Frontend: React 18, Vite, React Router, Leaflet, Firebase
+- Routing: OpenStreetMap, Overpass API, OSRM fallback
+- Backend: FastAPI, Python
+- ML: PyTorch, custom YOLO-style backbone/neck/head/prototype mask pipeline
+
+## How It Works
+
+1. The frontend collects the user start point, destination, and accessibility preferences.
+2. The route service builds an OSM walking graph from Overpass data.
+3. The FastAPI backend computes the route and accessibility score.
+4. If the ML route pipeline is unavailable, the app falls back to OSRM.
+5. The segmentation backend can also score route segments using Street View imagery.
+
+## Repository Layout
+
+```text
+src/
+├── components/           # React UI, pages, map, navigation
+├── services/             # Firebase, routing, and API clients
+├── styles/               # Global and accessibility styles
+└── neural-network/       # PyTorch model, FastAPI backend, training and experiments
 ```
 
-## 2. Set Required Config Vars
+## Local Development
 
-At minimum, set your Google Street View key and CORS origin.
-
-```bash
-heroku config:set GSV_API_KEY=YOUR_KEY -a accessnav-ml-api
-heroku config:set ALLOWED_ORIGIN=https://your-frontend-domain.com -a accessnav-ml-api
-```
-
-### Model Checkpoint (recommended on Heroku)
-
-Do not rely on local `experiments/.../best.pt` paths for Heroku. Instead, host a model file and set `MODEL_URL`.
+### Frontend
 
 ```bash
-heroku config:set MODEL_URL=https://your-hosted-model-url/best.pt -a accessnav-ml-api
+npm install
+npm run dev
 ```
 
-Optional explicit target path (otherwise it downloads to `/tmp/<filename>`):
+The Vite dev server runs on port `3000`.
+
+### Backend / ML Service
 
 ```bash
-heroku config:set MODEL_PATH=/tmp/accessnav-model.pt -a accessnav-ml-api
+cd src/neural-network
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+uvicorn api.app:app --reload --host 0.0.0.0 --port 8001
 ```
 
-## 3. Deploy
+## Environment Variables
+
+### Frontend
 
 ```bash
-git add Procfile .python-version requirements.txt .slugignore src/neural-network/api/app.py src/neural-network/api/requirements.txt README.md
-git commit -m "Add Heroku ML backend deployment setup"
-git push heroku main
+VITE_ML_API_URL=https://your-ml-api.example.com/api
+VITE_FIREBASE_API_KEY=...
+VITE_FIREBASE_AUTH_DOMAIN=...
+VITE_FIREBASE_PROJECT_ID=...
+VITE_FIREBASE_STORAGE_BUCKET=...
+VITE_FIREBASE_MESSAGING_SENDER_ID=...
+VITE_FIREBASE_APP_ID=...
+VITE_FIREBASE_MEASUREMENT_ID=...
 ```
 
-## 4. Verify Backend
+### Backend
 
 ```bash
-heroku open -a accessnav-ml-api
-heroku logs --tail -a accessnav-ml-api
+GSV_API_KEY=...
+ALLOWED_ORIGIN=https://your-frontend-domain.example.com
+MODEL_URL=https://your-hosted-model.example.com/best.pt
 ```
 
-The `/` endpoint should report `"status": "running"` and ideally `"model_loaded": true`.
+## Deployment Notes
 
-## 5. Frontend Integration
+- Frontend is served as a static Vite build.
+- Backend is deployed separately as a FastAPI app.
+- Large training folders and model artifacts should stay out of the slug or git history.
 
-In your frontend deployment, set:
+## Why This Project Matters
 
-```bash
-VITE_ML_API_URL=https://accessnav-ml-api.herokuapp.com/api
-```
-
-The frontend calls `${VITE_ML_API_URL}/route`, `${VITE_ML_API_URL}/analyze`, etc.
+AccessNav focuses on practical accessibility rather than surface-level styling. The aim is to make route planning more inclusive by combining map data, user preferences, and machine learning into a single workflow that is usable with keyboard navigation and screen readers.
